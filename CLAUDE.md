@@ -1,4 +1,4 @@
-# CLAUDE.md — FoundationStereo session handoff (2026-08-21, evening)
+# CLAUDE.md — FoundationStereo session handoff (2026-08-22, afternoon)
 
 Live working context for this repo. Deeper reference lives in
 **`docs/CLAUDE.md`** (wire contracts byte-for-byte, the full traps list, CI
@@ -22,16 +22,16 @@ Built in one session on 2026-08-21 from three explorations: OKVIS2-X (build/
 deploy machinery to mirror), DMA.common (the wire + `dma_ipc` pybind),
 DMA.streams (the canonical Python video reader, vendored byte-identical).
 
-## 1. State (as of the last action this session)
+## 1. State (as of the last action, 2026-08-22)
 
 | what | value |
 |---|---|
 | remote | `git@github.com:foundationbot/FoundationStereo.git` (moved from the Ketan13294 fork this session) |
-| branch head | `4003276` — selftest fix, REBASED onto two web-UI `Update readme.md` commits (`b89be6b`, `2b84743`), pushed |
-| CI | project enabled, secrets set. First run: **base-amd64 built clean** (content tag `amd64-kc6d8d61fcf5b6236bcdd`), wire assert green ("wire surface OK", ≥23 headers), test stage failed on a selftest sys.path bug — fixed in `4003276`. Rerun was in flight at handoff; thor base status unknown |
+| branch head | local `c83bc2c` (camera passthrough app) on top of pushed `1d58549`; **`c83bc2c` is NOT pushed** — pushing it triggers CI + another `hold-publish` |
+| CI | **fully green on `1d58549`** — base-thor, base-amd64, build-*, hold-publish (approved), publish-thor, publish-amd64, merge-branch all success (read via `gh api .../commits/<sha>/status`; this workstation's Docker Hub user cannot pull the repo, so verify tags on the robot, not here) |
 | artifact | repo guide (functionality, diagrams, runbook): https://claude.ai/code/artifact/a80fe9ea-2d57-49ea-b7ff-c3b4785db2a4 — published from `docs/foundationstereo-live.html`, republish from that same path |
-| robot | phantom13, k0s/containerd. Manifest passed a **server-side dry-run**; `dockerhub-creds`, runtimeclass `nvidia`, node label all exist; port 9310 verified free; dma-video producer running |
-| models | NOT yet staged on the robot (`/etc/phantomos/foundationstereo-models/23-51-11/` must get `model_best_bp2.pth` + `cfg.yaml`) |
+| robot | phantom13 (rebooted ~14:08 PDT 2026-08-22). **`foundationstereo-stream` pod RUNNING** — camera passthrough on :9310, ~10 Hz. OKVIS2-X pod is `Unknown`/not running, so `/depth_image` has no writer. dma-video producer up, queues cam0/1/2 advancing ~15 Hz. Image `thor-1d58549d9953…` pulled (6.95 GB, 4m41s) and its **selftest passed on the node** (all 6 checks) |
+| models | **still the one blocker for depth.** Not staged on the robot (`/etc/phantomos/foundationstereo-models/` does not exist) AND not present anywhere on this workstation — `pretrained_models/` was never populated. Source is NVlabs' Google Drive folder (readme.md line 67), ~GB, interactive download |
 
 `git push` from this workstation is permitted (a permission rule was added
 mid-session after the auto-mode classifier blocked it twice).
@@ -46,6 +46,12 @@ mid-session after the auto-mode classifier blocked it twice).
   `close()` confirmed (segment name gone afterwards).
 - MJPEG viewer streamed multiple frames over HTTP in a live test;
   `/healthz`, `/stats.json`, `/` all served.
+- Camera passthrough live on phantom13 (2026-08-22): raw NV12 **1280×800**
+  per eye, left=cam2/right=cam1 straight from the rig yaml, L/R capture delta
+  **0.01 ms**, ~**10 Hz** through decode+JPEG at cpu limit 2, 0 decode fails.
+  Centre-patch matching puts the right eye's content **11–14 px further
+  left** → positive disparity, eyes not swapped. 29 complete JPEG frames
+  pulled off `/stream.mjpg` in 3 s from the workstation.
 - `foundationbot/dma-common:feat-AI-1125-latest` **and** `-aarch64` both
   resolve on Docker Hub; `circleci config validate` passes.
 - The dma-common image ships `dma_ipc*.so` (links only librt) + the
@@ -65,23 +71,28 @@ exact invocation CI uses**, not a heredoc with hand-built sys.path.
 
 ## 4. Next actions, in order
 
-1. Confirm CI green on `4003276` (amd64 base is content-cached, so
-   build-amd64 is quick; thor pays its base build once, ~20–40 min).
-2. Approve **hold-publish** → mints
-   `foundationbot/foundationstereo:thor-feat-dma-live-depth-<yymmdd>.<n>.0`.
-   (Shortcut: `bkimg-thor-<full-sha>` is pushed *before* approval and is
-   byte-identical.)
-3. Stage the checkpoint:
-   `scp pretrained_models/23-51-11/{model_best_bp2.pth,cfg.yaml} root@phantom13:/etc/phantomos/foundationstereo-models/23-51-11/`
-4. On-robot selftest of the exact tag (no docker on the robot):
-   `k0s kubectl -n positronic run fs-selftest --rm -it --restart=Never --image=$IMG --overrides='{"spec":{"imagePullSecrets":[{"name":"dockerhub-creds"}],"runtimeClassName":"nvidia"}}' -- selftest`
-5. Set the tag in `deployment/foundationstereo.yaml` (the `image:` line is a
-   deliberate CHANGEME), `k0s kubectl apply`, tail the logs.
-6. Trust `/depth_image` only when `head` (offset 64) ADVANCES between two
+Steps 1, 2 and 4 of the old list are DONE (CI green + published, tag
+`thor-1d58549d99530d71a6dd471ecdc91433b24a21c8` selftested on phantom13).
+What remains, in order:
+
+1. **Get the checkpoint.** It exists nowhere we control: NVlabs' Google Drive
+   folder (readme.md line 67) → `pretrained_models/23-51-11/`, then
+   `scp pretrained_models/23-51-11/{model_best_bp2.pth,cfg.yaml} root@phantom13:/etc/phantomos/foundationstereo-models/23-51-11/`.
+   Until this lands, the `live` app cannot start — `load_model()` is before
+   the first frame.
+2. Deploy depth: set `image:` in `deployment/foundationstereo.yaml` to
+   `foundationbot/foundationstereo:thor-1d58549d99530d71a6dd471ecdc91433b24a21c8`
+   (already on the node, `IfNotPresent` = no pull), delete the
+   `foundationstereo-stream` pod first — it holds :9310 — then apply.
+   `--queue /depth_image` is safe *while OKVIS2-X stays down*.
+3. Trust `/depth_image` only when `head` (offset 64) ADVANCES between two
    reads; then open `http://phantom13:9310`.
-7. Measure the Thor rate. If torch is too slow → TensorRT follow-up
+4. Measure the Thor rate. If torch is too slow → TensorRT follow-up
    (`make_onnx.py` bakes H/W + iters at export; engines are device-specific,
    build on the robot GPU).
+5. Push `c83bc2c` when convenient so CI bakes the `stream` app into an image;
+   then simplify `deployment/foundationstereo-stream.yaml` to
+   `args: [stream, ...]` and delete the ConfigMap + `command:` override.
 
 ## 5. Traps that bit or nearly bit this session (details in docs/CLAUDE.md §3)
 
@@ -94,6 +105,14 @@ exact invocation CI uses**, not a heredoc with hand-built sys.path.
 - The two `Update readme.md` commits on origin were made in the GitHub web
   UI; anything committed there diverges this clone — fetch + rebase, as done
   for `4003276`.
+- **The stream pod's code lives in a ConfigMap, not the image** (the pinned
+  tag predates `scripts/stream_queues.py`). Editing the repo file changes
+  NOTHING on the robot until the ConfigMap is regenerated and the pod
+  deleted + re-applied; the recreate command is in the manifest header.
+- Pulling this image on Thor takes ~**5 min** (6.95 GB): a pod stuck in
+  `ContainerCreating` for minutes is normal the first time, and
+  `k0s ctr -n k8s.io content active` also lists 18-hour-old stale ingests
+  that have nothing to do with the current pull.
 - `dma_live/video_queue_reader.py` is vendored — never edit it here.
 - `Utils.py` heavy imports are deliberately lazy; a module-scope
   `import open3d` breaks the headless arm64 image.
