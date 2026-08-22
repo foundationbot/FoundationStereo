@@ -1,0 +1,499 @@
+<title>FoundationStereo Live</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=Public+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Red+Hat+Mono:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --bg: #F7FAF9;
+    --panel: #EDF3F1;
+    --panel-2: #E3ECE9;
+    --ink: #17211E;
+    --muted: #5A6763;
+    --line: #C9D6D2;
+    --accent: #0E7C86;
+    --accent-ink: #0A5A62;
+    --warn: #A96F1D;
+    --warn-bg: #F6EEDD;
+    --code-bg: #142120;
+    --code-ink: #D7E4E0;
+    --code-hl: #6FD3DC;
+    --ramp: linear-gradient(90deg, #962014, #E05A20, #F6A028, #A0D85C, #3CC2BE, #3E63C8, #3E3EAC);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0F1514;
+      --panel: #16201E;
+      --panel-2: #1C2926;
+      --ink: #E6EDEA;
+      --muted: #93A39E;
+      --line: #2C3B37;
+      --accent: #4EC3CC;
+      --accent-ink: #7BD7DE;
+      --warn: #D9A03F;
+      --warn-bg: #241D0F;
+      --code-bg: #121C1B;
+      --code-ink: #CBDAD6;
+      --code-hl: #6FD3DC;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0F1514;
+    --panel: #16201E;
+    --panel-2: #1C2926;
+    --ink: #E6EDEA;
+    --muted: #93A39E;
+    --line: #2C3B37;
+    --accent: #4EC3CC;
+    --accent-ink: #7BD7DE;
+    --warn: #D9A03F;
+    --warn-bg: #241D0F;
+    --code-bg: #121C1B;
+    --code-ink: #CBDAD6;
+    --code-hl: #6FD3DC;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font: 16px/1.6 "Public Sans", "Segoe UI", system-ui, sans-serif;
+    margin: 0;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 48px 24px 96px; }
+
+  h1, h2, h3 {
+    font-family: "Bricolage Grotesque", "Public Sans", system-ui, sans-serif;
+    line-height: 1.15;
+    text-wrap: balance;
+    margin: 0;
+  }
+  h1 { font-size: 44px; font-weight: 700; letter-spacing: -0.01em; }
+  h2 { font-size: 26px; font-weight: 650; margin: 0 0 14px; }
+  h3 { font-size: 18px; font-weight: 600; margin: 22px 0 8px; }
+  p { margin: 0 0 14px; max-width: 72ch; }
+  a { color: var(--accent-ink); }
+  section { margin-top: 56px; }
+
+  .eyebrow {
+    font: 600 11.5px/1 "Red Hat Mono", monospace;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin: 0 0 10px;
+  }
+  .lede { font-size: 18.5px; color: var(--muted); max-width: 64ch; }
+
+  .ramp { height: 6px; border-radius: 3px; background: var(--ramp); margin: 22px 0 18px; }
+  .ramp-caption {
+    display: flex; justify-content: space-between;
+    font: 500 11px/1 "Red Hat Mono", monospace; color: var(--muted);
+    margin: -10px 0 26px;
+  }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .chip {
+    font: 500 12.5px/1 "Red Hat Mono", monospace;
+    background: var(--panel); border: 1px solid var(--line);
+    padding: 7px 11px; border-radius: 999px; white-space: nowrap;
+  }
+  .chip b { color: var(--accent-ink); font-weight: 600; }
+
+  code, .mono { font-family: "Red Hat Mono", ui-monospace, monospace; font-size: 0.92em; }
+  p code, li code, td code {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 4px; padding: 1px 5px;
+  }
+  pre {
+    background: var(--code-bg); color: var(--code-ink);
+    font: 400 13.5px/1.65 "Red Hat Mono", ui-monospace, monospace;
+    border-radius: 10px; padding: 16px 18px; overflow-x: auto; margin: 12px 0 20px;
+  }
+  pre .c { color: #7E948F; }
+  pre .k { color: var(--code-hl); }
+
+  table { border-collapse: collapse; width: 100%; font-size: 14.5px; margin: 12px 0 8px; }
+  th {
+    text-align: left; font: 600 11.5px/1.3 "Red Hat Mono", monospace;
+    letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
+    border-bottom: 2px solid var(--line); padding: 8px 14px 8px 0;
+  }
+  td { border-bottom: 1px solid var(--line); padding: 9px 14px 9px 0; vertical-align: top; }
+  td.mono, .num { font-variant-numeric: tabular-nums; }
+  .tablebox { overflow-x: auto; }
+
+  .aside {
+    border-left: 3px solid var(--warn); background: var(--warn-bg);
+    border-radius: 0 8px 8px 0; padding: 12px 16px; margin: 14px 0;
+  }
+  .aside b:first-child { color: var(--warn); }
+  .aside p { margin: 0; }
+
+  ol.steps { counter-reset: step; list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 14px; }
+  ol.steps > li {
+    counter-increment: step; position: relative; padding-left: 46px;
+  }
+  ol.steps > li::before {
+    content: counter(step);
+    position: absolute; left: 0; top: 1px;
+    width: 30px; height: 30px; border-radius: 8px;
+    background: var(--panel-2); border: 1px solid var(--line);
+    font: 600 14px/28px "Bricolage Grotesque", sans-serif; text-align: center;
+    color: var(--accent-ink);
+  }
+  ol.steps p { margin: 0 0 6px; }
+  ol.steps pre { margin: 8px 0 4px; }
+
+  ul { padding-left: 20px; margin: 0 0 14px; }
+  li { margin: 4px 0; max-width: 72ch; }
+
+  figure { margin: 20px 0 8px; }
+  figure svg { max-width: 100%; height: auto; display: block; }
+  figcaption { font-size: 13.5px; color: var(--muted); margin-top: 10px; max-width: 78ch; }
+  .diagram { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; overflow-x: auto; }
+
+  svg .box { fill: var(--bg); stroke: var(--ink); stroke-width: 1.2; rx: 6; }
+  svg .boxsoft { fill: var(--panel-2); stroke: var(--line); stroke-width: 1; rx: 6; }
+  svg .region { fill: none; stroke: var(--muted); stroke-width: 1.1; stroke-dasharray: 5 4; rx: 10; }
+  svg .depth { stroke: var(--accent); stroke-width: 1.8; }
+  svg text { font: 500 12px "Public Sans", sans-serif; fill: var(--ink); }
+  svg .t-mono { font: 600 11.5px "Red Hat Mono", monospace; }
+  svg .t-label { font: 500 10.8px "Red Hat Mono", monospace; fill: var(--muted); }
+  svg .t-region { font: 600 11px "Red Hat Mono", monospace; fill: var(--muted); letter-spacing: 0.06em; }
+  svg .t-accent { fill: var(--accent-ink); }
+  svg .edge { stroke: var(--ink); stroke-width: 1.2; fill: none; }
+  svg .edge-depth { stroke: var(--accent); stroke-width: 1.8; fill: none; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .wrap > header { animation: rise 0.5s ease-out; }
+    @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+
+<div class="wrap">
+<header>
+  <p class="eyebrow">Ketan13294/FoundationStereo · feat/dma-live-depth</p>
+  <h1>FoundationStereo Live</h1>
+  <div class="ramp" aria-hidden="true"></div>
+  <div class="ramp-caption"><span>near · warm</span><span>the /depth_image viewer ramp</span><span>far · cool</span></div>
+  <p class="lede">NVIDIA's FoundationStereo model, wired into the phantom robots' shared-memory
+  plumbing: camera frames in from the DMA video queues, metric depth out on the
+  <code>/depth_image</code> ring, and a browser view of every published frame.</p>
+  <div class="chips">
+    <span class="chip">robot <b>phantom13</b> · k0s/containerd</span>
+    <span class="chip">wire <b>dma_common ≥ 2.10.0</b></span>
+    <span class="chip">depth <b>uint16 mm · 0 = invalid</b></span>
+    <span class="chip">viewer <b>http://phantom13:9310</b></span>
+  </div>
+</header>
+
+<section>
+  <p class="eyebrow">01 · What the repo does</p>
+  <h2>Functionality</h2>
+  <p>Upstream FoundationStereo is a zero-shot stereo-matching network: given a rectified
+  left/right pair it predicts a dense disparity map, which focal length and baseline turn
+  into metric depth. The upstream demos (<code>scripts/run_demo.py</code>,
+  <code>run_demo_tensorrt.py</code>) work on image files. This branch adds the live path:</p>
+  <ul>
+    <li><b>Live node</b> — <code>scripts/run_live_dma.py</code> reads both eyes from
+      <code>/dev/shm</code>, pairs frames by capture timestamp (≤ 5 ms), rectifies the fisheye
+      pair to 512×320 using the robot's own OKVIS rig calibration, runs the model in fp16,
+      and publishes depth at whatever rate the GPU sustains.</li>
+    <li><b>Depth publisher</b> — <code>dma_live/depth_publisher.py</code> writes the
+      <code>ethercat_ipc::DepthImageData</code> wire type through the <code>dma_ipc</code>
+      pybind. On shutdown it publishes one all-invalid tombstone frame, then unlinks the
+      segment, so no consumer is ever left obeying a frozen scene.</li>
+    <li><b>Viewer</b> — an MJPEG server on port 9310: colorized depth in any browser
+      (<code>/depth.mjpg</code>), counters (<code>/stats.json</code>), and
+      <code>/healthz</code> backing the pod's k8s probes.</li>
+    <li><b>CI + deployment</b> — a CircleCI pipeline that builds thor (arm64) and amd64
+      images the same way OKVIS2-X does, and a bare-Pod manifest for the robot's
+      k0s/containerd cluster.</li>
+  </ul>
+</section>
+
+<section>
+  <p class="eyebrow">02 · How data moves</p>
+  <h2>Architecture</h2>
+  <figure>
+    <div class="diagram">
+    <svg viewBox="0 0 960 540" role="img" aria-label="Runtime dataflow: the dma-video pod writes camera frames into host /dev/shm queues; the foundationstereo pod reads both eyes, pairs, rectifies, runs the model, and pushes uint16 depth back into the /depth_image ring in the same shared memory, where any consumer reads it; the pod also serves an MJPEG view to the workstation browser on port 9310.">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+        </marker>
+        <marker id="arrA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" fill="var(--accent)"/>
+        </marker>
+      </defs>
+
+      <!-- host /dev/shm region -->
+      <rect class="region" x="240" y="28" width="290" height="420" rx="10"/>
+      <text class="t-region" x="256" y="50">HOST /dev/shm · hostPath + hostIPC</text>
+
+      <!-- producer -->
+      <rect class="box" x="28" y="96" width="158" height="92" rx="6"/>
+      <text class="t-mono" x="107" y="126" text-anchor="middle">dma-video pod</text>
+      <text class="t-label" x="107" y="144" text-anchor="middle">OAK producer</text>
+      <text class="t-label" x="107" y="160" text-anchor="middle">1280×800 · NV12 · 15 Hz</text>
+
+      <!-- video queues -->
+      <rect class="boxsoft" x="268" y="76" width="234" height="66" rx="6"/>
+      <text class="t-mono" x="385" y="100" text-anchor="middle">video_meta_cam2 + frames_cam2</text>
+      <text class="t-label" x="385" y="118" text-anchor="middle">LEFT eye · meta ring + FramePool</text>
+      <rect class="boxsoft" x="268" y="158" width="234" height="66" rx="6"/>
+      <text class="t-mono" x="385" y="182" text-anchor="middle">video_meta_cam1 + frames_cam1</text>
+      <text class="t-label" x="385" y="200" text-anchor="middle">RIGHT eye · meta ring + FramePool</text>
+
+      <!-- depth ring -->
+      <rect class="boxsoft depth" x="268" y="342" width="234" height="76" rx="6"/>
+      <text class="t-mono t-accent" x="385" y="368" text-anchor="middle">/depth_image</text>
+      <text class="t-label" x="385" y="386" text-anchor="middle">ShmRingBuffer · cap 4 · 1 311 424 B</text>
+      <text class="t-label" x="385" y="402" text-anchor="middle">uint16 mm · 0 = invalid · seq = freshness</text>
+
+      <!-- consumers -->
+      <rect class="box" x="28" y="348" width="158" height="64" rx="6"/>
+      <text class="t-mono" x="107" y="374" text-anchor="middle">consumers</text>
+      <text class="t-label" x="107" y="392" text-anchor="middle">mapper · tools · vio_tuner</text>
+
+      <!-- foundationstereo pod -->
+      <rect class="region" x="576" y="28" width="356" height="420" rx="10" style="stroke: var(--ink); stroke-dasharray: none;"/>
+      <text class="t-region" x="592" y="50">FOUNDATIONSTEREO POD · runtimeClass nvidia</text>
+
+      <rect class="box" x="604" y="70" width="300" height="48" rx="6"/>
+      <text class="t-mono" x="754" y="90" text-anchor="middle">pair by capture_ns ≤ 5 ms</text>
+      <text class="t-label" x="754" y="106" text-anchor="middle">decode NV12 / GRAY8 / BGR / MJPEG</text>
+
+      <rect class="box" x="604" y="140" width="300" height="48" rx="6"/>
+      <text class="t-mono" x="754" y="160" text-anchor="middle">fisheye rectify → 512×320</text>
+      <text class="t-label" x="754" y="176" text-anchor="middle">maps + K′ + baseline from the OKVIS rig yaml</text>
+
+      <rect class="box" x="604" y="210" width="300" height="48" rx="6"/>
+      <text class="t-mono" x="754" y="230" text-anchor="middle">FoundationStereo · fp16 · 16 iters</text>
+      <text class="t-label" x="754" y="246" text-anchor="middle">ViT-L checkpoint from /fs-models</text>
+
+      <rect class="box depth" x="604" y="280" width="300" height="48" rx="6"/>
+      <text class="t-mono t-accent" x="754" y="300" text-anchor="middle">disparity → depth = fx′·B / d</text>
+      <text class="t-label" x="754" y="316" text-anchor="middle">invalid: d ≤ 0 · off-image · z∉[0.1, 10] m</text>
+
+      <rect class="box" x="604" y="366" width="300" height="48" rx="6"/>
+      <text class="t-mono" x="754" y="386" text-anchor="middle">MJPEG viewer · 0.0.0.0:9310</text>
+      <text class="t-label" x="754" y="402" text-anchor="middle">/depth.mjpg · /stats.json · /healthz</text>
+
+      <!-- edges -->
+      <line class="edge" x1="186" y1="128" x2="264" y2="106" marker-end="url(#arr)"/>
+      <line class="edge" x1="186" y1="156" x2="264" y2="188" marker-end="url(#arr)"/>
+      <text class="t-label" x="222" y="118" text-anchor="middle">writes</text>
+
+      <line class="edge" x1="502" y1="106" x2="600" y2="88" marker-end="url(#arr)"/>
+      <line class="edge" x1="502" y1="188" x2="600" y2="102" marker-end="url(#arr)"/>
+      <text class="t-label" x="551" y="76" text-anchor="middle">mmap · read_next</text>
+
+      <polyline class="edge" points="754,118 754,140" marker-end="url(#arr)"/>
+      <polyline class="edge" points="754,188 754,210" marker-end="url(#arr)"/>
+      <polyline class="edge" points="754,258 754,280" marker-end="url(#arr)"/>
+
+      <polyline class="edge-depth" points="604,304 548,304 548,380 508,380" marker-end="url(#arrA)"/>
+      <text class="t-label t-accent" x="556" y="296" text-anchor="end">push · seq++</text>
+      <text class="t-label t-accent" x="556" y="336" text-anchor="start" transform="rotate(90 556 336)"></text>
+
+      <line class="edge" x1="264" y1="380" x2="190" y2="380" marker-end="url(#arr)"/>
+      <text class="t-label" x="227" y="370" text-anchor="middle">read_latest</text>
+
+      <polyline class="edge" points="754,414 754,436 754,480" marker-end="url(#arr)"/>
+      <rect class="boxsoft" x="604" y="484" width="300" height="42" rx="6"/>
+      <text class="t-mono" x="754" y="502" text-anchor="middle">workstation browser</text>
+      <text class="t-label" x="754" y="518" text-anchor="middle">http://phantom13:9310 · hostNetwork</text>
+      <text class="t-label" x="766" y="462">multipart MJPEG</text>
+    </svg>
+    </div>
+    <figcaption><b>Runtime dataflow.</b> Everything crosses one boundary: the host's
+    <code>/dev/shm</code>, bind-mounted into both pods. The teal path is the depth this node
+    adds; the intrinsics on each record are those of the rectified 512×320 image, and
+    freshness is judged by <code>sequence</code>, never the wall-clock timestamp.</figcaption>
+  </figure>
+
+  <h3>Module map</h3>
+  <div class="tablebox">
+  <table>
+    <tr><th>Path</th><th>Role</th></tr>
+    <tr><td class="mono">scripts/run_live_dma.py</td><td>The live node: argument parsing, model load, main loop, signal handling.</td></tr>
+    <tr><td class="mono">dma_live/calib.py</td><td>Parses the OKVIS rig yaml (the robot's staged per-robot calibration — single source of truth) and precomputes fisheye rectification maps, rectified intrinsics, baseline.</td></tr>
+    <tr><td class="mono">dma_live/stereo_source.py</td><td>Pairs left/right by capture timestamp; decodes the wire pixel formats.</td></tr>
+    <tr><td class="mono">dma_live/video_queue_reader.py</td><td>Vendored byte-identical from DMA.streams — the canonical Python reader for the meta ring + FramePool. Never edit here; re-copy from the source repo.</td></tr>
+    <tr><td class="mono">dma_live/depth_publisher.py</td><td>/depth_image writer via <code>dma_ipc.DepthImageQueue</code>; tombstone-then-unlink shutdown.</td></tr>
+    <tr><td class="mono">dma_live/viewer.py</td><td>MJPEG HTTP server (stdlib) + depth colorizer.</td></tr>
+    <tr><td class="mono">tests/image_selftest.py</td><td>Runs inside the Docker build graph: wire round trip, rectification math, invalidation rules, imports.</td></tr>
+    <tr><td class="mono">docker/ · .circleci/ · deployment/</td><td>Base + app images, the CI pipeline, and the k0s Pod manifest + bring-up README.</td></tr>
+  </table>
+  </div>
+
+  <h3>The /depth_image wire, in numbers</h3>
+  <div class="tablebox">
+  <table>
+    <tr><th>Field</th><th>Value</th><th>Meaning</th></tr>
+    <tr><td class="mono">header</td><td class="mono num">&lt;qQHHffff44x&gt; · 80 B</td><td>timestamp_ns, sequence, width, height, fx, fy, cx, cy</td></tr>
+    <tr><td class="mono">payload</td><td class="mono num">uint16 × 512×320 at +80</td><td>millimetres, row-major, stride == width (not 512)</td></tr>
+    <tr><td class="mono">record / segment</td><td class="mono num">327 760 B / 1 311 424 B</td><td>capacity-4 ring, 192-B header, 64-B-aligned slots</td></tr>
+    <tr><td class="mono">0 mm</td><td class="mono">INVALID</td><td>the only validity signal — never a range of zero</td></tr>
+    <tr><td class="mono">freshness</td><td class="mono">sequence</td><td>timestamp_ns is wall clock, observability only</td></tr>
+  </table>
+  </div>
+  <p>The type ships in dma_common ≥ 2.10.0 (branch <code>feat/AI-1125</code>) — it does not
+  exist on dma-common main, which is why the CI pin below fails loudly rather than falling back.</p>
+</section>
+
+<section>
+  <p class="eyebrow">03 · Running it</p>
+  <h2>From push to pixels</h2>
+
+  <h3>On a workstation (upstream demo, unchanged)</h3>
+  <pre>python scripts/run_demo.py --left_file assets/left.png --right_file assets/right.png \
+    --ckpt_dir pretrained_models/23-51-11/model_best_bp2.pth --out_dir output/</pre>
+
+  <h3>Live on phantom13</h3>
+  <ol class="steps">
+    <li>
+      <p><b>Build.</b> Push <code>feat/dma-live-depth</code>; CircleCI needs the project enabled
+      with <code>DOCKER_USER</code>/<code>DOCKER_PASS</code>. Branch builds stop at the
+      <b>hold-publish</b> approval — approve it to mint
+      <code>foundationbot/foundationstereo:thor-feat-dma-live-depth-&lt;yymmdd&gt;.&lt;n&gt;.0</code>.</p>
+    </li>
+    <li>
+      <p><b>Stage the checkpoint</b> (never baked into the image):</p>
+      <pre>scp pretrained_models/23-51-11/{model_best_bp2.pth,cfg.yaml} \
+    root@phantom13:/etc/phantomos/foundationstereo-models/23-51-11/</pre>
+    </li>
+    <li>
+      <p><b>Verify the exact tag you deploy</b> — a green build proves the selftest ran for
+      that commit, not that your tag is that commit. The robot has no docker; use the cluster:</p>
+      <pre>IMG=foundationbot/foundationstereo:thor-feat-dma-live-depth-&lt;yymmdd&gt;.&lt;n&gt;.0
+k0s kubectl -n positronic run fs-selftest --rm -it --restart=Never --image="$IMG" \
+  --overrides='{"spec":{"imagePullSecrets":[{"name":"dockerhub-creds"}],"runtimeClassName":"nvidia"}}' \
+  -- selftest   <span class="c"># expect: all image selftest checks passed</span></pre>
+    </li>
+    <li>
+      <p><b>Deploy.</b> Set the <code>image:</code> line in
+      <code>deployment/foundationstereo.yaml</code> (a deliberate <code>CHANGEME</code>), then:</p>
+      <pre>k0s kubectl apply -f deployment/foundationstereo.yaml
+k0s kubectl -n positronic logs -f foundationstereo</pre>
+    </li>
+    <li>
+      <p><b>Trust it only when the ring advances.</b> An orphaned segment from a dead producer
+      reads perfectly and lies:</p>
+      <pre>python3 - &lt;&lt;'EOF'
+import struct, time
+for _ in range(2):
+    with open('/dev/shm/depth_image','rb') as f: buf = f.read(72)
+    print('head', struct.unpack_from('&lt;Q', buf, 64)[0]); time.sleep(1)
+EOF   <span class="c"># two different numbers = live</span></pre>
+    </li>
+    <li>
+      <p><b>Watch.</b> Open <a href="http://phantom13:9310">http://phantom13:9310</a> — the pod is
+      hostNetwork, so the port is bound on the robot itself. Restart = delete + re-apply
+      (bare Pod, <code>restartPolicy: Never</code>).</p>
+    </li>
+  </ol>
+
+  <div class="aside"><p><b>Single writer.</b> OKVIS publishes <code>/depth_image</code> too when
+  <code>ui_publish_depth</code> / <code>OKVIS_PUBLISH_DEPTH</code> is on — and the mk13 rig yaml
+  currently enables it. Run only one publisher, or start this pod with
+  <code>--queue /depth_image_fs</code>.</p></div>
+
+  <h3>Knobs that matter</h3>
+  <div class="tablebox">
+  <table>
+    <tr><th>Flag</th><th>Default</th><th>What it does</th></tr>
+    <tr><td class="mono">--calib</td><td class="mono">/etc/okvis/mk13_stereo.yaml</td><td>rig yaml; eyes, queues and intrinsics come from here</td></tr>
+    <tr><td class="mono">--net-width/height</td><td class="mono num">rig value (512×320)</td><td>rectified size — the wire ceiling, must be 32-divisible</td></tr>
+    <tr><td class="mono">--valid-iters</td><td class="mono num">16</td><td>GRU refinement iterations (32 = slower, slightly better)</td></tr>
+    <tr><td class="mono">--z-near / --z-far</td><td class="mono num">0.1 / 10.0 m</td><td>outside the band → published as invalid (0)</td></tr>
+    <tr><td class="mono">--queue</td><td class="mono">/depth_image</td><td>output ring name (see the single-writer rule)</td></tr>
+    <tr><td class="mono">--port</td><td class="mono num">9310</td><td>MJPEG viewer; 0 disables</td></tr>
+  </table>
+  </div>
+</section>
+
+<section>
+  <p class="eyebrow">04 · Build pipeline</p>
+  <h2>CI, the OKVIS way</h2>
+  <figure>
+    <div class="diagram">
+    <svg viewBox="0 0 960 190" role="img" aria-label="CI promotion chain: the dma-common pin in base.Dockerfile feeds build-base, which content-keys the base image; build-image asserts the wire surface and runs the selftest inside the build graph, pushing bkimg-arch-sha; after the hold-publish approval the image is promoted to arch-sha and the date tag, which the robot's containerd pulls.">
+      <defs>
+        <marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+        </marker>
+      </defs>
+      <rect class="boxsoft" x="16" y="46" width="164" height="76" rx="6"/>
+      <text class="t-mono" x="98" y="72" text-anchor="middle">base.Dockerfile</text>
+      <text class="t-label" x="98" y="90" text-anchor="middle">ARG DMA_COMMON_TAG</text>
+      <text class="t-label" x="98" y="106" text-anchor="middle">single source of wire truth</text>
+
+      <rect class="box" x="220" y="46" width="164" height="76" rx="6"/>
+      <text class="t-mono" x="302" y="72" text-anchor="middle">build-base</text>
+      <text class="t-label" x="302" y="90" text-anchor="middle">content key = file + digests</text>
+      <text class="t-label" x="302" y="106" text-anchor="middle">unresolvable pin = FAIL</text>
+
+      <rect class="box" x="424" y="46" width="176" height="76" rx="6"/>
+      <text class="t-mono" x="512" y="72" text-anchor="middle">build-image</text>
+      <text class="t-label" x="512" y="90" text-anchor="middle">wire assert + selftest in-graph</text>
+      <text class="t-label" x="512" y="106" text-anchor="middle">push bkimg-&lt;arch&gt;-&lt;sha&gt;</text>
+
+      <rect class="box" x="640" y="46" width="150" height="76" rx="6"/>
+      <text class="t-mono" x="715" y="72" text-anchor="middle">publish + merge</text>
+      <text class="t-label" x="715" y="90" text-anchor="middle">&lt;arch&gt;-&lt;sha&gt; → date tag</text>
+      <text class="t-label" x="715" y="106" text-anchor="middle">&lt;branch&gt;-&lt;yymmdd&gt;.&lt;n&gt;.0</text>
+
+      <rect class="boxsoft" x="830" y="46" width="116" height="76" rx="6"/>
+      <text class="t-mono" x="888" y="76" text-anchor="middle">phantom13</text>
+      <text class="t-label" x="888" y="94" text-anchor="middle">k0s containerd</text>
+
+      <line class="edge" x1="180" y1="84" x2="216" y2="84" marker-end="url(#arr2)"/>
+      <text class="t-label" x="198" y="74" text-anchor="middle">grep</text>
+      <line class="edge" x1="384" y1="84" x2="420" y2="84" marker-end="url(#arr2)"/>
+      <text class="t-label" x="402" y="74" text-anchor="middle">.env</text>
+      <line class="edge" x1="600" y1="84" x2="636" y2="84" marker-end="url(#arr2)"/>
+      <text class="t-label" x="618" y="74" text-anchor="middle">approve</text>
+      <line class="edge" x1="790" y1="84" x2="826" y2="84" marker-end="url(#arr2)"/>
+      <text class="t-label" x="808" y="74" text-anchor="middle">pull</text>
+      <text class="t-label" x="808" y="140" text-anchor="middle"></text>
+    </svg>
+    </div>
+    <figcaption><b>Promotion chain.</b> The base is content-keyed (Dockerfile text + dma-common
+    and CUDA registry digests), so it rebuilds exactly when an input moved. One deliberate
+    divergence from OKVIS: there is <em>no</em> silent fallback to dma-common
+    <code>main-latest</code> — main predates the depth wire type, so that fallback could only
+    ship a broken image.</figcaption>
+  </figure>
+
+  <ul>
+    <li>The Docker <code>test</code> stage runs <code>tests/image_selftest.py</code> inside the
+    build graph — a green build means a working artifact: real shm round trip (segment must be
+    exactly 1 311 424 B), rectification reproducing the calibrated baseline, invalidation
+    rules, CUDA-torch and model imports.</li>
+    <li>The base bakes the dinov2 torch-hub and timm caches, so the robot image never touches
+    the internet at startup. No flash-attn or xformers — attention runs on
+    <code>F.scaled_dot_product_attention</code>.</li>
+    <li>Images: <code>foundationbot/foundationstereo</code> (app) and
+    <code>foundationbot/foundationstereo-base</code>; thor (arm64) + amd64 + a merged manifest
+    per release.</li>
+  </ul>
+</section>
+
+<section>
+  <p class="eyebrow">05 · Where things stand</p>
+  <h2>Status &amp; open items</h2>
+  <ul>
+    <li>Branch <code>feat/dma-live-depth</code>, verified locally against the real mk13
+    calibration (rectified baseline 0.0431 m) and the real <code>dma_ipc</code> binding
+    (pixel-exact round trip, tombstone unlink). Pod manifest passed a server-side dry-run on
+    phantom13; port 9310 confirmed free.</li>
+    <li>Open: first CI run (project + secrets), Thor inference-rate measurement (ViT-L @
+    512×320 / 16 iters, fp16), TensorRT backend as the follow-up if torch is too slow, and the
+    <code>/depth_image</code> ownership decision vs OKVIS.</li>
+    <li>Deeper context for future sessions: <code>docs/CLAUDE.md</code> (wire contracts, traps,
+    verification playbook).</li>
+  </ul>
+</section>
+</div>
