@@ -7,14 +7,16 @@
 # license agreement from NVIDIA CORPORATION is strictly prohibited.
 
 
-import os, sys, time,torch,torchvision,pickle,trimesh,itertools,datetime,imageio,logging,joblib,importlib,argparse
+import os, sys, time,torch,torchvision,pickle,itertools,datetime,imageio,logging,importlib,argparse
 import torch.nn.functional as F
 import torch.nn as nn
 from functools import partial
-import pandas as pd
-import open3d as o3d
 import cv2
 import numpy as np
+# trimesh / joblib / pandas / open3d are NOT imported at module scope: nothing
+# in this file uses the first three, and open3d needs libGL — importing it here
+# makes `import Utils` (and therefore the model, via core/extractor.py) fail on
+# a headless image. toOpen3dCloud imports open3d lazily instead.
 # from transformations import *
 code_dir = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(code_dir)
@@ -41,6 +43,7 @@ def set_seed(random_seed):
 
 
 def toOpen3dCloud(points,colors=None,normals=None):
+  import open3d as o3d
   cloud = o3d.geometry.PointCloud()
   cloud.points = o3d.utility.Vector3dVector(points.astype(np.float64))
   if colors is not None:

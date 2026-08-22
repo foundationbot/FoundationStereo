@@ -1,0 +1,170 @@
+"""In-image self-test, run by the Docker `test` stage in CI.
+
+A green build must mean the artifact works, not merely that layers stacked
+(the OKVIS lesson: a wrong dma-common base compiles green and silently drops
+the publisher). This checks, inside the exact image being shipped:
+
+  1. dma_ipc imports and carries the /depth_image wire type,
+  2. a publish/read round trip through a real shm ring preserves the pixels
+     and the ring geometry matches the wire contract,
+  3. the rectification math produces the calibrated baseline from a rig yaml,
+  4. the viewer renders,
+  5. torch sees the right CUDA build and the model code imports.
+
+No cameras, no GPU, no checkpoint are available in CI — those stay runtime
+concerns. Everything here is CPU + /dev/shm only.
+"""
+
+import os
+import sys
+import tempfile
+
+import numpy as np
+
+FAILURES = []
+
+
+def check(name):
+    def wrap(fn):
+        try:
+            fn()
+            print(f"ok   {name}")
+        except Exception as exc:  # noqa: BLE001 - report every failure, then exit 1
+            FAILURES.append((name, exc))
+            print(f"FAIL {name}: {exc!r}")
+    return wrap
+
+
+@check("dma_ipc carries the /depth_image wire type")
+def _():
+    import dma_ipc
+
+    assert hasattr(dma_ipc, "DepthImageQueue"), \
+        "dma_ipc predates depth_image_ipc_types.h — wrong dma-common base"
+    assert hasattr(dma_ipc, "DepthImageData")
+
+
+@check("depth publish/read round trip through a real shm ring")
+def _():
+    import dma_ipc
+
+    from dma_live.depth_publisher import DepthPublisher
+
+    name = f"/fs_selftest_depth_{os.getpid()}"
+    pub = DepthPublisher(name)
+    rng = np.random.default_rng(0)
+    depth = rng.integers(0, 60000, size=(320, 512), dtype=np.uint16)
+    depth[0, :] = 0  # invalid row must survive verbatim
+    pub.publish(depth, fx=380.0, fy=380.0, cx=256.0, cy=160.0)
+
+    seg = f"/dev/shm{name}"
+    size = os.stat(seg).st_size
+    assert size == 1311424, f"segment {size} B != 1311424 (ring geometry drifted)"
+
+    q = dma_ipc.DepthImageQueue(name, False)
+    msg = q.read_latest()
+    assert msg is not None, "no committed slot after a push"
+    got = msg.depth_image()
+    assert got.shape == (320, 512) and got.dtype == np.uint16
+    assert np.array_equal(got, depth), "pixels corrupted on the wire"
+    assert msg.sequence == 0 and abs(msg.fx - 380.0) < 1e-5
+    del q
+
+    # Sub-ceiling frames ride the same ring at stride == width.
+    small = np.full((64, 96), 1234, dtype=np.uint16)
+    pub.publish(small, fx=100.0, fy=100.0, cx=48.0, cy=32.0)
+    q = dma_ipc.DepthImageQueue(name, False)
+    msg = q.read_latest()
+    assert msg.depth_image().shape == (64, 96)
+    assert int(msg.depth_image()[10, 10]) == 1234
+    del q
+
+    pub.close()
+    assert not os.path.exists(seg), "owner close() must shm_unlink the segment"
+
+
+@check("rig yaml -> rectifier reproduces the calibrated baseline")
+def _():
+    from dma_live.calib import StereoRectifier, load_rig
+
+    rig_yaml = """%YAML:1.0
+cameras:
+    - {T_SC: [1.0, 0.0, 0.0, 0.0,   0.0, 1.0, 0.0, 0.0,   0.0, 0.0, 1.0, 0.0,   0.0, 0.0, 0.0, 1.0],
+       image_dimension: [1280, 800],
+       distortion_coefficients: [-0.013, 0.036, -0.036, 0.014],
+       distortion_type: equidistant,
+       focal_length: [565.6, 565.0],
+       principal_point: [643.4, 374.7],
+       dma_queue: 2}
+    - {T_SC: [1.0, 0.0, 0.0, 0.043,  0.0, 1.0, 0.0, 0.0,   0.0, 0.0, 1.0, 0.0,   0.0, 0.0, 0.0, 1.0],
+       image_dimension: [1280, 800],
+       distortion_coefficients: [-0.014, 0.036, -0.035, 0.013],
+       distortion_type: equidistant,
+       focal_length: [565.7, 565.4],
+       principal_point: [644.1, 376.8],
+       dma_queue: 1}
+camera_parameters:
+    deep_stereo_indices: [0, 1]
+    fov_scale: 1.0
+    stereo_network_width: 512
+    stereo_network_height: 320
+"""
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as fh:
+        fh.write(rig_yaml)
+        path = fh.name
+    rig = load_rig(path)
+    assert (rig.left.dma_queue, rig.right.dma_queue) == (2, 1)
+    assert (rig.net_width, rig.net_height) == (512, 320)
+    rect = StereoRectifier(rig, 512, 320)
+    assert abs(rect.baseline_m - 0.043) < 1e-3, f"baseline {rect.baseline_m}"
+    assert rect.fx > 0 and rect.fy > 0
+
+    left = np.zeros((800, 1280, 3), np.uint8)
+    right = np.zeros((800, 1280, 3), np.uint8)
+    lr, rr = rect.rectify(left, right)
+    assert lr.shape == (320, 512, 3) and rr.shape == (320, 512, 3)
+
+
+@check("disparity -> depth invalidation rules")
+def _():
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    from run_live_dma import disparity_to_depth_mm
+
+    disp = np.full((320, 512), 40.0, np.float32)
+    disp[0, 0] = 0.0        # zero disparity -> invalid
+    disp[0, 1] = -1.0       # negative -> invalid
+    disp[0, 2] = np.inf     # occlusion sentinel -> invalid
+    disp[10, 5] = 100.0     # u - d < 0: match off the right image -> invalid
+    d = disparity_to_depth_mm(disp, fx=380.0, baseline_m=0.043, z_near=0.1, z_far=10.0)
+    assert d.dtype == np.uint16
+    assert d[0, 0] == 0 and d[0, 1] == 0 and d[0, 2] == 0 and d[10, 5] == 0
+    expect = int(round(380.0 * 0.043 / 40.0 * 1000.0))
+    assert abs(int(d[100, 300]) - expect) <= 1
+
+
+@check("viewer renders a pane")
+def _():
+    from dma_live.viewer import render_depth_pane
+
+    depth = np.zeros((320, 512), np.uint16)
+    depth[100:200, 100:200] = 1500
+    pane = render_depth_pane(depth, viz_max_m=5.0, footer="selftest")
+    assert pane.ndim == 3 and pane.shape[1] == 512
+    assert pane[150, 150].any(), "valid pixels must be coloured"
+    assert not pane[10, 10].any(), "invalid pixels must be black"
+
+
+@check("torch is the CUDA build and the model code imports")
+def _():
+    import torch
+
+    assert torch.version.cuda is not None, "CPU-only torch wheel in the image"
+    from core.foundation_stereo import FoundationStereo  # noqa: F401
+    from dma_live.stereo_source import decode_to_rgb  # noqa: F401
+
+
+if __name__ == "__main__":
+    if FAILURES:
+        print(f"\n{len(FAILURES)} selftest check(s) FAILED")
+        sys.exit(1)
+    print("\nall image selftest checks passed")

@@ -1,0 +1,97 @@
+# =============================================================================
+# FoundationStereo live depth on a phantom robot (k0s / containerd).
+#
+#   k0s kubectl apply -f foundationstereo.yaml
+#
+# Same shape as OKVIS2-X's deployment/okvis2x.yaml: a bare Pod (restartPolicy
+# Never — nothing silently relaunches a GPU workload; restart = delete +
+# re-apply), hostNetwork + hostIPC with the host's /dev/shm bind-mounted so
+# the DMA queues are the host's segments verbatim, runtimeClassName nvidia
+# for the GPU, dockerhub-creds for the containerd image pull.
+#
+# BEFORE APPLYING (see deployment/README.md for the full checklist):
+#   1. Set .spec.containers[0].image to a tag CI actually published and you
+#      VERIFIED (a green build is not proof — check the selftest ran).
+#   2. Stage the checkpoint on the node:
+#        /etc/phantomos/foundationstereo-models/23-51-11/{model_best_bp2.pth,cfg.yaml}
+#   3. /depth_image has a SINGLE-WRITER contract. OKVIS publishes the same
+#      channel when it runs with OKVIS_PUBLISH_DEPTH / ui_publish_depth on
+#      (the mk13 rig yaml currently enables it). Run only one publisher, or
+#      give this pod --queue /depth_image_fs.
+#
+# Viewer: http://phantom13:9310/  (MJPEG; /stats.json for counters).
+# =============================================================================
+apiVersion: v1
+kind: Pod
+metadata:
+  name: foundationstereo
+  namespace: positronic
+  labels:
+    app.kubernetes.io/name: foundationstereo
+    app.kubernetes.io/part-of: phantomos
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    foundation.bot/robot: "true"
+  tolerations:
+    - { operator: Exists, effect: NoSchedule }
+  hostNetwork: true
+  hostIPC: true
+  dnsPolicy: ClusterFirstWithHostNet
+  imagePullSecrets:
+    - name: dockerhub-creds
+  runtimeClassName: nvidia
+  containers:
+    - name: foundationstereo
+      # EDIT ME: pin to a CI-published, verified tag (thor-<branch>-<yymmdd>.<n>.0).
+      image: foundationbot/foundationstereo:thor-feat-dma-live-depth-CHANGEME
+      imagePullPolicy: IfNotPresent
+      args:
+        - live
+        - --calib=/etc/okvis/mk13_stereo.yaml
+        - --ckpt-dir=/fs-models/23-51-11/model_best_bp2.pth
+        - --queue=/depth_image
+        - --port=9310
+        - --valid-iters=16
+        - --z-far=10.0
+      env:
+        - { name: OMP_NUM_THREADS, value: "4" }
+        - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+        - { name: NVIDIA_DRIVER_CAPABILITIES, value: all }
+      ports:
+        # Informational under hostNetwork, but the probes below need it named.
+        - { name: viewer, containerPort: 9310, hostPort: 9310 }
+      readinessProbe:
+        httpGet: { path: /healthz, port: 9310 }
+        initialDelaySeconds: 30 # model load + CUDA init
+        periodSeconds: 5
+      livenessProbe:
+        httpGet: { path: /healthz, port: 9310 }
+        initialDelaySeconds: 120
+        periodSeconds: 20
+      securityContext:
+        capabilities:
+          add:
+            - SYS_NICE # thread priorities
+            - IPC_LOCK # mlock for the POSIX /dev/shm queues it mmaps
+      volumeMounts:
+        - { name: shm, mountPath: /dev/shm }
+        - { name: okvis-config, mountPath: /etc/okvis, readOnly: true }
+        - { name: fs-models, mountPath: /fs-models, readOnly: true }
+        - { name: output, mountPath: /output }
+      resources:
+        requests: { cpu: "4", memory: "16Gi" }
+        limits: { cpu: "4", memory: "16Gi" }
+  volumes:
+    # The host's /dev/shm verbatim — the DMA video queues and the /depth_image
+    # ring live here, shared with dma-video, OKVIS and the supervisor.
+    - name: shm
+      hostPath: { path: /dev/shm, type: Directory }
+    # Per-robot calibration, staged by the okvis2x deployment's seed-config —
+    # the SAME file OKVIS loads, so the eyes/intrinsics cannot drift.
+    - name: okvis-config
+      hostPath: { path: /etc/phantomos/okvis, type: Directory }
+    - name: fs-models
+      hostPath: { path: /etc/phantomos/foundationstereo-models, type: DirectoryOrCreate }
+    - name: output
+      hostPath: { path: /data/foundationstereo, type: DirectoryOrCreate }
