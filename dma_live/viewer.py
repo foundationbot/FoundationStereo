@@ -4,10 +4,16 @@ Serves on 0.0.0.0:<port> inside the pod; with hostNetwork that is directly
 http://<robot-hostname>:<port>/ from the workstation.
 
 Endpoints:
-    /            small HTML page embedding the stream
-    /depth.mjpg  multipart/x-mixed-replace MJPEG of the depth pane
-    /stats.json  publisher/loop counters (rate, sequence, sync drops, ...)
-    /healthz     200 once the server is up (k8s readiness/liveness)
+    /             small HTML page embedding the stream
+    /stream.mjpg  multipart/x-mixed-replace MJPEG of the current pane
+    /depth.mjpg   the same stream under its original name (kept: the depth
+                  node's URL is in runbooks and browser bookmarks)
+    /stats.json   publisher/loop counters (rate, sequence, sync drops, ...)
+    /healthz      200 once the server is up (k8s readiness/liveness)
+
+Two apps serve panes through this: the depth node (run_live_dma.py) and the
+camera passthrough (stream_queues.py), which is why the title is a parameter
+and the stream path has an alias.
 
 The pane colormap runs near=warm -> far=cool over a FIXED span (--viz-max-m),
 not per-frame min/max: an auto-scaled live stream flickers and two frames of
@@ -27,13 +33,15 @@ import numpy as np
 
 _BOUNDARY = b"fsdepthframe"
 
-_PAGE = """<!doctype html>
-<title>FoundationStereo depth</title>
-<style>body{background:#111;color:#ccc;font:13px monospace;margin:12px}</style>
-<h3>FoundationStereo &rarr; /depth_image</h3>
-<img src="/depth.mjpg" style="max-width:100%;image-rendering:pixelated">
+_PAGE_TMPL = """<!doctype html>
+<title>{title}</title>
+<style>body{{background:#111;color:#ccc;font:13px monospace;margin:12px}}</style>
+<h3>{title}</h3>
+<img src="/stream.mjpg" style="max-width:100%;image-rendering:pixelated">
 <p><a href="/stats.json" style="color:#8ab">stats.json</a></p>
 """
+
+DEFAULT_TITLE = "FoundationStereo &rarr; /depth_image"
 
 
 class FrameStore:
@@ -92,7 +100,9 @@ def render_depth_pane(
     return np.concatenate([pane, strip], axis=0)
 
 
-def _make_handler(store: FrameStore):
+def _make_handler(store: FrameStore, title: str):
+    page = _PAGE_TMPL.format(title=title).encode()
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -101,7 +111,7 @@ def _make_handler(store: FrameStore):
 
         def do_GET(self):
             if self.path in ("/", "/index.html"):
-                body = _PAGE.encode()
+                body = page
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -119,7 +129,7 @@ def _make_handler(store: FrameStore):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-            elif self.path == "/depth.mjpg":
+            elif self.path in ("/stream.mjpg", "/depth.mjpg"):
                 self.send_response(200)
                 self.send_header(
                     "Content-Type",
@@ -153,9 +163,10 @@ def _make_handler(store: FrameStore):
     return Handler
 
 
-def start_viewer(port: int, bind: str = "0.0.0.0") -> tuple[ThreadingHTTPServer, FrameStore]:
+def start_viewer(port: int, bind: str = "0.0.0.0",
+                 title: str = DEFAULT_TITLE) -> tuple[ThreadingHTTPServer, FrameStore]:
     store = FrameStore()
-    server = ThreadingHTTPServer((bind, port), _make_handler(store))
+    server = ThreadingHTTPServer((bind, port), _make_handler(store, title))
     thread = threading.Thread(target=server.serve_forever, name="mjpeg-viewer", daemon=True)
     thread.start()
     return server, store

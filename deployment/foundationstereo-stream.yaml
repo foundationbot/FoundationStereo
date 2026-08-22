@@ -1,0 +1,106 @@
+# =============================================================================
+# FoundationStereo CAMERA PASSTHROUGH on a phantom robot (k0s / containerd).
+#
+# What it is: the live node minus the model — DMA video queues in, MJPEG out on
+# :9310. No checkpoint, no CUDA, no /depth_image writer, so it is safe to run
+# next to OKVIS and it needs nothing staged under
+# /etc/phantomos/foundationstereo-models. Use it to see what the cameras see
+# (and, with --rectify, what the model WOULD see) before depth is deployable.
+#
+#   k0s kubectl apply -f fs-stream-code.configmap.yaml   # see below
+#   k0s kubectl apply -f foundationstereo-stream.yaml
+#   curl -s http://phantom13:9310/stats.json ; open http://phantom13:9310/
+#
+# INTERIM SHAPE, on purpose: the pinned image (a CI tag from before
+# scripts/stream_queues.py existed) has no `stream` app, so the code is
+# delivered by a ConfigMap and `command:` bypasses the entrypoint dispatcher.
+# Regenerate the ConfigMap from the repo — never hand-edit the copy in the
+# cluster, which is how the two silently diverge:
+#
+#   k0s kubectl -n positronic create configmap fs-stream-code \
+#     --from-file=stream_queues.py=scripts/stream_queues.py \
+#     --from-file=viewer.py=dma_live/viewer.py \
+#     --dry-run=client -o yaml | k0s kubectl apply -f -
+#
+# viewer.py is mounted OVER the image's dma_live/viewer.py (subPath) because
+# the streamer wants its `title` parameter and the /stream.mjpg alias, which
+# the pinned image predates. Once CI publishes a tag containing the `stream`
+# app, delete both mounts and the command override and use:
+#
+#   args: [stream, --calib=/etc/okvis/mk13_stereo.yaml, --port=9310]
+#
+# Restart = delete + re-apply (restartPolicy Never, same as the depth pod).
+# =============================================================================
+apiVersion: v1
+kind: Pod
+metadata:
+  name: foundationstereo-stream
+  namespace: positronic
+  labels:
+    app.kubernetes.io/name: foundationstereo-stream
+    app.kubernetes.io/part-of: phantomos
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    foundation.bot/robot: "true"
+  tolerations:
+    - { operator: Exists, effect: NoSchedule }
+  hostNetwork: true
+  hostIPC: true
+  dnsPolicy: ClusterFirstWithHostNet
+  imagePullSecrets:
+    - name: dockerhub-creds
+  # No runtimeClassName: this app never touches CUDA, so it neither needs the
+  # nvidia runtime nor competes with a GPU workload for it.
+  containers:
+    - name: stream
+      # CI-published, selftested tag (publish-thor on 1d58549). The sha tag is
+      # byte-identical to the minted thor-feat-dma-live-depth-<date>.<n>.0.
+      image: foundationbot/foundationstereo:thor-1d58549d99530d71a6dd471ecdc91433b24a21c8
+      imagePullPolicy: IfNotPresent
+      workingDir: /home/FoundationStereo
+      command: [python3, /opt/fs-stream/stream_queues.py]
+      args:
+        - --calib=/etc/okvis/mk13_stereo.yaml # supplies left=cam2 / right=cam1
+        - --port=9310
+        - --max-width=1280
+        - --max-fps=15
+        # - --rectify   # stream the rectified 512x320 pair the model consumes
+      env:
+        - { name: OMP_NUM_THREADS, value: "2" }
+        - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
+      ports:
+        # Informational under hostNetwork, but the probes below need it named.
+        - { name: viewer, containerPort: 9310, hostPort: 9310 }
+      readinessProbe:
+        httpGet: { path: /healthz, port: 9310 }
+        initialDelaySeconds: 5 # no model to load; python + cv2 import only
+        periodSeconds: 5
+      livenessProbe:
+        httpGet: { path: /healthz, port: 9310 }
+        initialDelaySeconds: 30
+        periodSeconds: 20
+      volumeMounts:
+        - { name: shm, mountPath: /dev/shm }
+        - { name: okvis-config, mountPath: /etc/okvis, readOnly: true }
+        - { name: stream-code, mountPath: /opt/fs-stream, readOnly: true }
+        - name: stream-code
+          mountPath: /home/FoundationStereo/dma_live/viewer.py
+          subPath: viewer.py
+          readOnly: true
+      resources:
+        requests: { cpu: "1", memory: "1Gi" }
+        limits: { cpu: "2", memory: "2Gi" }
+  volumes:
+    # The host's /dev/shm verbatim — the DMA video queues are the host's
+    # segments, read-only as far as this pod is concerned.
+    - name: shm
+      hostPath: { path: /dev/shm, type: Directory }
+    # The same per-robot rig yaml OKVIS loads, so the eyes and the
+    # rectification cannot drift from the VIO's.
+    - name: okvis-config
+      hostPath: { path: /etc/phantomos/okvis, type: Directory }
+    - name: stream-code
+      configMap:
+        name: fs-stream-code
+        defaultMode: 0444

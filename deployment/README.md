@@ -10,6 +10,44 @@ dma-video ──► /video_*_cam{L,R} ──► foundationstereo pod ──► /
                                             └──► http://phantom13:9310/
 ```
 
+## Camera passthrough: see the queues before depth is deployable
+
+`foundationstereo-stream.yaml` runs the same node without the model — DMA
+queues in, MJPEG out on :9310, no checkpoint, no CUDA, and **no `/depth_image`
+writer**, so it is safe next to a running OKVIS. It is the fastest answer to
+"are the cameras actually live, and is the rig yaml giving us the right two
+eyes" — and with `--rectify`, "is the pair the model would consume actually
+rectified".
+
+```bash
+# code ships in a ConfigMap while the pinned image predates the `stream` app
+k0s kubectl -n positronic create configmap fs-stream-code \
+  --from-file=stream_queues.py=scripts/stream_queues.py \
+  --from-file=viewer.py=dma_live/viewer.py \
+  --dry-run=client -o yaml | k0s kubectl apply -f -
+k0s kubectl apply -f deployment/foundationstereo-stream.yaml
+curl -s http://phantom13:9310/stats.json    # frames_streamed must CLIMB
+```
+
+`frames_streamed` climbing is the only proof worth having: a stale shm segment
+renders a perfectly plausible still frame. Once CI publishes a tag that
+contains `scripts/stream_queues.py`, drop the ConfigMap and the `command:`
+override from the manifest and pass `args: [stream, ...]` instead.
+
+| flag | default | meaning |
+|---|---|---|
+| `--calib` | `/etc/okvis/mk13_stereo.yaml` | rig yaml; supplies the queue indices (optional if both `--*-cam` are given and `--rectify` is off) |
+| `--left-cam/--right-cam` | rig `dma_queue` | queue indices; `--right-cam -1` streams the left eye alone |
+| `--rectify` | off | stream the rectified pair (the model's input) instead of raw queue frames |
+| `--max-width` | 1280 | downscale the finished side-by-side pane (0 = native) |
+| `--max-fps` | 15 | cap the encode rate |
+| `--port` | 9310 | MJPEG viewer |
+
+Endpoints: `/` (page), `/stream.mjpg` (`/depth.mjpg` still works), `/stats.json`,
+`/healthz`. Unlike the depth node this does **not** drop out-of-tolerance
+pairs — the capture delta is printed in the footer instead, because a frame
+that is useless for inference is still useful to look at.
+
 ## One-time: stage the checkpoint on the node
 
 Models are never baked into the image (multi-GB). On the robot:
