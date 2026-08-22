@@ -30,8 +30,8 @@ DMA.streams (the canonical Python video reader, vendored byte-identical).
 | branch head | local `c83bc2c` (camera passthrough app) on top of pushed `1d58549`; **`c83bc2c` is NOT pushed** — pushing it triggers CI + another `hold-publish` |
 | CI | **fully green on `1d58549`** — base-thor, base-amd64, build-*, hold-publish (approved), publish-thor, publish-amd64, merge-branch all success (read via `gh api .../commits/<sha>/status`; this workstation's Docker Hub user cannot pull the repo, so verify tags on the robot, not here) |
 | artifact | repo guide (functionality, diagrams, runbook): https://claude.ai/code/artifact/a80fe9ea-2d57-49ea-b7ff-c3b4785db2a4 — published from `docs/foundationstereo-live.html`, republish from that same path |
-| robot | phantom13 (rebooted ~14:08 PDT 2026-08-22). **`foundationstereo-stream` pod RUNNING** — camera passthrough on :9310, ~10 Hz. OKVIS2-X pod is `Unknown`/not running, so `/depth_image` has no writer. dma-video producer up, queues cam0/1/2 advancing ~15 Hz. Image `thor-1d58549d9953…` pulled (6.95 GB, 4m41s) and its **selftest passed on the node** (all 6 checks) |
-| models | **still the one blocker for depth.** Not staged on the robot (`/etc/phantomos/foundationstereo-models/` does not exist) AND not present anywhere on this workstation — `pretrained_models/` was never populated. Source is NVlabs' Google Drive folder (readme.md line 67), ~GB, interactive download |
+| robot | phantom13 (rebooted ~14:08 PDT 2026-08-22). **`foundationstereo` (depth) pod RUNNING and Ready** — publishing `/depth_image` at **2.0 Hz**, viewer on :9310 with `--show-left`. The `foundationstereo-stream` passthrough pod was DELETED to free hostPort 9310 (both bind it; only one can run). OKVIS2-X is down, so this is the only `/depth_image` writer. Image `thor-1d58549d9953…` pulled (6.95 GB, 4m41s), selftest passed on the node |
+| models | **STAGED.** `23-51-11/{model_best_bp2.pth,cfg.yaml}` in `/etc/phantomos/foundationstereo-models/` — md5 `fed9cbbb6f139e64520153d1f469f698` / `56ab75b42a5424b36c9a0d5227d0e592`, identical to the workstation copy in `pretrained_models/` (gitignored). 3.30 GB, scp took 4m07s (~14 MiB/s over the LAN). `cfg.yaml` has **no `vit_size`** key — `load_model()` defaults it to `vitl`, which is right for this folder |
 
 `git push` from this workstation is permitted (a permission rule was added
 mid-session after the auto-mode classifier blocked it twice).
@@ -46,6 +46,13 @@ mid-session after the auto-mode classifier blocked it twice).
   `close()` confirmed (segment name gone afterwards).
 - MJPEG viewer streamed multiple frames over HTTP in a live test;
   `/healthz`, `/stats.json`, `/` all served.
+- **Depth live on Thor (2026-08-22, the number the TensorRT decision hangs
+  on): ~490 ms per inference → 2.0 Hz** at ViT-L, 512×320, `valid_iters=16`,
+  fp16 autocast. First frame cost 2959 ms (CUDA/cudnn warmup). 98% of pixels
+  valid on a staircase scene, sync delta 0.01 ms, 0 sync rejects, 0 decode
+  fails; `/dev/shm/depth_image` is exactly **1 311 424 B** and its head
+  advanced 129→132 across 1.5 s. Cameras produce 15 Hz, so the node drops ~7
+  of every 8 frames (`read_next` skips ahead — no backlog builds).
 - Camera passthrough live on phantom13 (2026-08-22): raw NV12 **1280×800**
   per eye, left=cam2/right=cam1 straight from the rig yaml, L/R capture delta
   **0.01 ms**, ~**10 Hz** through decode+JPEG at cpu limit 2, 0 decode fails.
@@ -71,28 +78,24 @@ exact invocation CI uses**, not a heredoc with hand-built sys.path.
 
 ## 4. Next actions, in order
 
-Steps 1, 2 and 4 of the old list are DONE (CI green + published, tag
-`thor-1d58549d99530d71a6dd471ecdc91433b24a21c8` selftested on phantom13).
-What remains, in order:
+Depth is DEPLOYED and publishing (see §1). What is left:
 
-1. **Get the checkpoint.** It exists nowhere we control: NVlabs' Google Drive
-   folder (readme.md line 67) → `pretrained_models/23-51-11/`, then
-   `scp pretrained_models/23-51-11/{model_best_bp2.pth,cfg.yaml} root@phantom13:/etc/phantomos/foundationstereo-models/23-51-11/`.
-   Until this lands, the `live` app cannot start — `load_model()` is before
-   the first frame.
-2. Deploy depth: set `image:` in `deployment/foundationstereo.yaml` to
-   `foundationbot/foundationstereo:thor-1d58549d99530d71a6dd471ecdc91433b24a21c8`
-   (already on the node, `IfNotPresent` = no pull), delete the
-   `foundationstereo-stream` pod first — it holds :9310 — then apply.
-   `--queue /depth_image` is safe *while OKVIS2-X stays down*.
-3. Trust `/depth_image` only when `head` (offset 64) ADVANCES between two
-   reads; then open `http://phantom13:9310`.
-4. Measure the Thor rate. If torch is too slow → TensorRT follow-up
-   (`make_onnx.py` bakes H/W + iters at export; engines are device-specific,
-   build on the robot GPU).
-5. Push `c83bc2c` when convenient so CI bakes the `stream` app into an image;
-   then simplify `deployment/foundationstereo-stream.yaml` to
-   `args: [stream, ...]` and delete the ConfigMap + `command:` override.
+1. **Decide on TensorRT.** 2.0 Hz is the whole question — if the consumer
+   needs more, export via `scripts/make_onnx.py` (H/W and iters are BAKED at
+   export; batch is the only dynamic axis), build the engine with
+   `trtexec --fp16` **on the robot GPU** (engines are device-specific), load
+   it from `/fs-models`. The shm/rectify/publish layers do not change.
+   Cheaper knobs first: `--valid-iters` below 16, or the ViT-small checkpoint
+   `11-33-40` (same Drive folder) — both trade accuracy for rate.
+2. Push `c83bc2c`/`bb3d5da` so CI bakes the `stream` app into an image; then
+   `deployment/foundationstereo-stream.yaml` loses its ConfigMap and
+   `command:` override in favour of `args: [stream, ...]`.
+3. Before OKVIS2-X comes back up: settle the `/depth_image` ownership split.
+   The mk13 rig yaml has `ui_publish_depth: true`, so a restarted OKVIS makes
+   two writers on one ring. Either turn that off there or run this pod with
+   `--queue /depth_image_fs`.
+4. Only one of `foundationstereo` and `foundationstereo-stream` can run at a
+   time (both take hostPort 9310). Swapping = delete one, apply the other.
 
 ## 5. Traps that bit or nearly bit this session (details in docs/CLAUDE.md §3)
 

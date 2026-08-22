@@ -43,8 +43,10 @@ spec:
   runtimeClassName: nvidia
   containers:
     - name: foundationstereo
-      # EDIT ME: pin to a CI-published, verified tag (thor-<branch>-<yymmdd>.<n>.0).
-      image: foundationbot/foundationstereo:thor-feat-dma-live-depth-CHANGEME
+      # CI-published and selftested ON THIS NODE (2026-08-22): publish-thor for
+      # 1d58549. The sha tag is byte-identical to the minted date tag, and it
+      # cannot drift under us the way a branch-date tag can be re-cut.
+      image: foundationbot/foundationstereo:thor-1d58549d99530d71a6dd471ecdc91433b24a21c8
       imagePullPolicy: IfNotPresent
       args:
         - live
@@ -54,6 +56,9 @@ spec:
         - --port=9310
         - --valid-iters=16
         - --z-far=10.0
+        # Rectified left eye beside the depth pane: the only cheap way to see
+        # WHY a region came out invalid (texture-less wall vs occlusion).
+        - --show-left
       env:
         - { name: OMP_NUM_THREADS, value: "4" }
         - { name: NVIDIA_VISIBLE_DEVICES, value: all }
