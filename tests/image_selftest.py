@@ -19,6 +19,12 @@ import os
 import sys
 import tempfile
 
+# `python3 tests/image_selftest.py` puts tests/ (not the repo root) at
+# sys.path[0], so `import dma_live` fails without this. Pin the root
+# explicitly rather than relying on the CWD or on import side effects —
+# the first CI run failed exactly here.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import numpy as np
 
 FAILURES = []
