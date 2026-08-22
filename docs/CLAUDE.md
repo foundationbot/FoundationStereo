@@ -14,11 +14,11 @@ Everything below was verified on 2026-08-21 unless marked otherwise.
 
 ## 0. State
 
-- Branch **`feat/dma-live-depth`** @ `6b6b364` on `master` (upstream mirror at
-  `6e88068`). NOT pushed at the time of writing; origin is
-  `Ketan13294/FoundationStereo`, no `upstream` remote to NVlabs.
-- CI has never run: the CircleCI project must be enabled for the repo with
-  project env vars `DOCKER_USER` / `DOCKER_PASS` before the first push builds.
+**Live state moved to the repo-root `CLAUDE.md` (session handoff) — it wins
+over anything here.** Snapshot when this file was last touched: branch
+`feat/dma-live-depth` pushed to `foundationbot/FoundationStereo` @ `4003276`;
+CI enabled and running (amd64 base built + content-tagged, wire assert green,
+selftest sys.path bug fixed in `4003276`).
 - Deployment target: **phantom13, k0s/containerd** (no docker daemon on the
   robot). `deployment/foundationstereo.yaml` passed a server-side dry-run
   against the live cluster; `dockerhub-creds`, runtimeclass `nvidia`, and the
