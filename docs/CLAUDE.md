@@ -15,10 +15,11 @@ Everything below was verified on 2026-08-21 unless marked otherwise.
 ## 0. State
 
 **Live state moved to the repo-root `CLAUDE.md` (session handoff) — it wins
-over anything here.** Snapshot when this file was last touched: branch
-`feat/dma-live-depth` pushed to `foundationbot/FoundationStereo` @ `4003276`;
-CI enabled and running (amd64 base built + content-tagged, wire assert green,
-selftest sys.path bug fixed in `4003276`).
+over anything here.** Snapshot when this file was last touched (2026-08-22):
+CI fully green and published on `1d58549`; the depth pod is RUNNING on
+phantom13 at ~2.1 Hz with the checkpoint staged; four commits after `1d58549`
+are local-only, and while they are, both pods run code from ConfigMaps mounted
+over the image (root `CLAUDE.md` §5).
 - Deployment target: **phantom13, k0s/containerd** (no docker daemon on the
   robot). `deployment/foundationstereo.yaml` passed a server-side dry-run
   against the live cluster; `dockerhub-creds`, runtimeclass `nvidia`, and the
@@ -40,8 +41,15 @@ dma-video pod ──► /dev/shm/video_meta_cam{2,1} + video_frames_cam{2,1}
                         └──► http://phantom13:9310/ (MJPEG + /stats.json + /healthz)
 ```
 
-- `scripts/run_live_dma.py` — the node. `dma_live/` — calib parsing +
+- `scripts/run_live_dma.py` — the depth node. `dma_live/` — calib parsing +
   rectification, stereo pairing, publisher, viewer.
+- `scripts/stream_queues.py` — the `stream` app (added 2026-08-22): the same
+  queues and the same rectifier with the model and the publisher removed, so
+  it runs with no checkpoint, no CUDA and no `/depth_image` writer. It
+  deliberately does NOT enforce `--sync-tol-ms`: a pair too skewed to infer
+  from is still worth looking at, so the delta goes in the footer instead.
+  The viewer renders up to three panes (`--show-left --show-right` on the
+  depth node): rectified left | rectified right | depth, in pipeline order.
 - `dma_live/video_queue_reader.py` is **vendored byte-identical** from
   `DMA.streams/python/dma_video/video_queue_reader.py` (same convention as
   positronic_control and dino_vision). Do not edit it here; fix the source
@@ -154,13 +162,17 @@ record 327760 B · slot stride 327808 · capacity 4 · segment 1311424 B
 
 ## 6. Open items
 
-1. Push `feat/dma-live-depth`; enable the CircleCI project + env vars; approve
-   `hold-publish`; verify + pin the tag in the manifest.
-2. Measure the Thor inference rate (ViT-L @ 512×320, 16 iters, fp16). If too
-   slow: the TensorRT path is the follow-up — export via `scripts/make_onnx.py`
-   (H/W and iters are BAKED at export; batch is the only dynamic axis), build
-   with trtexec `--fp16` on the robot GPU (engines are device-specific), load
-   from `/fs-models`. The shm/rectify/publish layers don't change.
+1. ~~Push, enable CI, approve `hold-publish`, verify + pin the tag.~~ DONE
+   2026-08-22: `thor-1d58549d99530d71a6dd471ecdc91433b24a21c8` is pinned in
+   `deployment/foundationstereo.yaml` and its selftest passed ON the node.
+2. ~~Measure the Thor inference rate.~~ MEASURED: **460–490 ms → 2.0–2.1 Hz**
+   (ViT-L @ 512×320, 16 iters, fp16); cameras run 15 Hz, so ~7 of 8 frames are
+   skipped. Whether that is too slow is a consumer question, still open. The
+   TensorRT path is the follow-up — export via `scripts/make_onnx.py` (H/W and
+   iters are BAKED at export; batch is the only dynamic axis), build with
+   trtexec `--fp16` on the robot GPU (engines are device-specific), load from
+   `/fs-models`. The shm/rectify/publish layers don't change. Cheaper knobs
+   first: fewer `--valid-iters`, or the ViT-small `11-33-40` checkpoint.
 3. Decide the `/depth_image` ownership split vs OKVIS (`--queue` flag exists).
 4. Consider pinning `DMA_COMMON_TAG` to an immutable sha-style tag once
    dma-common's `feat/AI-1125` merges.

@@ -12,25 +12,34 @@ never deploy/restart anything without being asked, read-only probing is fine.
 
 ## 0. What this branch is
 
-`feat/dma-live-depth`: NVlabs FoundationStereo + a live node that reads the
-phantom DMA camera queues, rectifies with the robot's own OKVIS rig
-calibration, runs the model, publishes `/depth_image`
-(ethercat_ipc::DepthImageData, uint16 mm, 0 = invalid), and serves an MJPEG
-view on **:9310**. CI (CircleCI) and a k0s Pod manifest mirror OKVIS2-X.
+`feat/dma-live-depth`: NVlabs FoundationStereo + two apps over the phantom
+DMA camera queues, both rectifying with the robot's own OKVIS rig calibration
+and both serving an MJPEG view on **:9310** (only one can run — same hostPort):
 
-Built in one session on 2026-08-21 from three explorations: OKVIS2-X (build/
-deploy machinery to mirror), DMA.common (the wire + `dma_ipc` pybind),
-DMA.streams (the canonical Python video reader, vendored byte-identical).
+- **`live`** (`scripts/run_live_dma.py`) — the depth node: model in,
+  `/depth_image` out (ethercat_ipc::DepthImageData, uint16 mm, 0 = invalid),
+  viewer showing **rectified left | rectified right | depth**.
+- **`stream`** (`scripts/stream_queues.py`) — camera passthrough, added
+  2026-08-22: queues → MJPEG, no checkpoint, no CUDA, no `/depth_image`
+  writer. The bring-up tool for "are the cameras live and are these the right
+  two eyes", and the only thing that runs when no checkpoint is staged.
+
+CI (CircleCI) and k0s Pod manifests mirror OKVIS2-X.
+
+Built on 2026-08-21 from three explorations: OKVIS2-X (build/deploy machinery
+to mirror), DMA.common (the wire + `dma_ipc` pybind), DMA.streams (the
+canonical Python video reader, vendored byte-identical); deployed for real on
+2026-08-22.
 
 ## 1. State (as of the last action, 2026-08-22)
 
 | what | value |
 |---|---|
 | remote | `git@github.com:foundationbot/FoundationStereo.git` (moved from the Ketan13294 fork this session) |
-| branch head | local `c83bc2c` (camera passthrough app) on top of pushed `1d58549`; **`c83bc2c` is NOT pushed** — pushing it triggers CI + another `hold-publish` |
+| branch head | local `7824a73`; **four commits UNPUSHED** on top of pushed `1d58549` — `c83bc2c` passthrough app, `bb3d5da` handoff, `ea875c4` pinned tag + `--show-left`, `7824a73` three-pane viewer. Pushing triggers CI and another `hold-publish`, and is what finally retires the ConfigMap overrides in §5 |
 | CI | **fully green on `1d58549`** — base-thor, base-amd64, build-*, hold-publish (approved), publish-thor, publish-amd64, merge-branch all success (read via `gh api .../commits/<sha>/status`; this workstation's Docker Hub user cannot pull the repo, so verify tags on the robot, not here) |
 | artifact | repo guide (functionality, diagrams, runbook): https://claude.ai/code/artifact/a80fe9ea-2d57-49ea-b7ff-c3b4785db2a4 — published from `docs/foundationstereo-live.html`, republish from that same path |
-| robot | phantom13 (rebooted ~14:08 PDT 2026-08-22). **`foundationstereo` (depth) pod RUNNING and Ready** — publishing `/depth_image` at **2.0 Hz**, viewer on :9310 showing **three panes — rectified left | rectified right | depth** (`--show-left --show-right`). The `foundationstereo-stream` passthrough pod was DELETED to free hostPort 9310 (both bind it; only one can run). OKVIS2-X is down, so this is the only `/depth_image` writer. Image `thor-1d58549d9953…` pulled (6.95 GB, 4m41s), selftest passed on the node |
+| robot | phantom13 (rebooted ~14:08 PDT 2026-08-22). **`foundationstereo` (depth) pod RUNNING and Ready** — publishing `/depth_image` at **2.1 Hz** (re-applied 14:49 PDT for the three-pane view), viewer on :9310 showing **three panes — rectified left | rectified right | depth** (`--show-left --show-right`). The `foundationstereo-stream` passthrough pod was DELETED to free hostPort 9310 (both bind it; only one can run). OKVIS2-X is down, so this is the only `/depth_image` writer. Image `thor-1d58549d9953…` pulled (6.95 GB, 4m41s), selftest passed on the node |
 | models | **STAGED.** `23-51-11/{model_best_bp2.pth,cfg.yaml}` in `/etc/phantomos/foundationstereo-models/` — md5 `fed9cbbb6f139e64520153d1f469f698` / `56ab75b42a5424b36c9a0d5227d0e592`, identical to the workstation copy in `pretrained_models/` (gitignored). 3.30 GB, scp took 4m07s (~14 MiB/s over the LAN). `cfg.yaml` has **no `vit_size`** key — `load_model()` defaults it to `vitl`, which is right for this folder |
 
 `git push` from this workstation is permitted (a permission rule was added
@@ -47,12 +56,17 @@ mid-session after the auto-mode classifier blocked it twice).
 - MJPEG viewer streamed multiple frames over HTTP in a live test;
   `/healthz`, `/stats.json`, `/` all served.
 - **Depth live on Thor (2026-08-22, the number the TensorRT decision hangs
-  on): ~490 ms per inference → 2.0 Hz** at ViT-L, 512×320, `valid_iters=16`,
-  fp16 autocast. First frame cost 2959 ms (CUDA/cudnn warmup). 98% of pixels
-  valid on a staircase scene, sync delta 0.01 ms, 0 sync rejects, 0 decode
-  fails; `/dev/shm/depth_image` is exactly **1 311 424 B** and its head
-  advanced 129→132 across 1.5 s. Cameras produce 15 Hz, so the node drops ~7
-  of every 8 frames (`read_next` skips ahead — no backlog builds).
+  on): 460–490 ms per inference → 2.0–2.1 Hz** at ViT-L, 512×320,
+  `valid_iters=16`, fp16 autocast (two separate pod lifetimes agreed). First
+  frame costs ~2.9 s (CUDA/cudnn warmup) both times. 98% of pixels valid on a
+  staircase scene, sync delta 0.01–0.02 ms, 0 sync rejects, 0 decode fails;
+  `/dev/shm/depth_image` is exactly **1 311 424 B** and its head advanced
+  (129→132 in 1.5 s, 182→186 in 2 s). Cameras produce 15 Hz, so the node
+  drops ~7 of every 8 frames (`read_next` skips ahead — no backlog builds).
+- The three-pane frame was pulled off `/stream.mjpg` and LOOKED AT: the eyes
+  are row-aligned, the depth ramp matches the scene (floor warm/near, doorway
+  blue/far). `render_depth_pane` was unit-checked for all four pane
+  combinations, including eyes at a different resolution than the depth.
 - Camera passthrough live on phantom13 (2026-08-22): raw NV12 **1280×800**
   per eye, left=cam2/right=cam1 straight from the rig yaml, L/R capture delta
   **0.01 ms**, ~**10 Hz** through decode+JPEG at cpu limit 2, 0 decode fails.
@@ -87,9 +101,11 @@ Depth is DEPLOYED and publishing (see §1). What is left:
    it from `/fs-models`. The shm/rectify/publish layers do not change.
    Cheaper knobs first: `--valid-iters` below 16, or the ViT-small checkpoint
    `11-33-40` (same Drive folder) — both trade accuracy for rate.
-2. Push `c83bc2c`/`bb3d5da` so CI bakes the `stream` app into an image; then
-   `deployment/foundationstereo-stream.yaml` loses its ConfigMap and
-   `command:` override in favour of `args: [stream, ...]`.
+2. Push the four local commits so CI bakes both the `stream` app and the
+   three-pane viewer into an image. Then BOTH manifests shed their interim
+   overrides: `foundationstereo-stream.yaml` drops its ConfigMap and
+   `command:` for `args: [stream, ...]`, `foundationstereo.yaml` drops the
+   `fs-live-code` mounts. Verify the new tag on the node before switching.
 3. Before OKVIS2-X comes back up: settle the `/depth_image` ownership split.
    The mk13 rig yaml has `ui_publish_depth: true`, so a restarted OKVIS makes
    two writers on one ring. Either turn that off there or run this pod with
@@ -128,9 +144,14 @@ Depth is DEPLOYED and publishing (see §1). What is left:
 
 ## 6. Session infrastructure notes
 
-- This conversation ran rooted in `../OKVIS2-X` (shell cwd resets there);
-  all FoundationStereo work used absolute paths. Launch future sessions in
-  the FoundationStereo checkout to get this file auto-loaded.
-- Persistent memory (`~/.claude/.../memory/`) has
-  `foundationstereo-live-depth.md` mirroring this state — update it when the
-  state here moves.
+- The 2026-08-22 session ran rooted in THIS checkout, so this file
+  auto-loaded — keep launching sessions here.
+- Per-project persistent memory is keyed by the launch directory, so this
+  project's memory dir (`~/.claude/projects/-home-ketan-workspace-trials-FoundationStereo/memory/`)
+  is EMPTY: the `foundationstereo-live-depth.md` mirror written on 2026-08-21
+  lives under the **OKVIS2-X** project's memory dir, where that session was
+  rooted. Nothing was written to either on 2026-08-22 — this file is the
+  state, and it is committed, which a memory file is not.
+- Robot-side scratch: the staged manifests + ConfigMap sources sit in
+  `/tmp/fs-stream/` on phantom13 (not `/etc/phantom*`), which is where the
+  `k0s kubectl apply` commands above were run from.
