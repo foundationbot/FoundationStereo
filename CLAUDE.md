@@ -30,7 +30,7 @@ DMA.streams (the canonical Python video reader, vendored byte-identical).
 | branch head | local `c83bc2c` (camera passthrough app) on top of pushed `1d58549`; **`c83bc2c` is NOT pushed** — pushing it triggers CI + another `hold-publish` |
 | CI | **fully green on `1d58549`** — base-thor, base-amd64, build-*, hold-publish (approved), publish-thor, publish-amd64, merge-branch all success (read via `gh api .../commits/<sha>/status`; this workstation's Docker Hub user cannot pull the repo, so verify tags on the robot, not here) |
 | artifact | repo guide (functionality, diagrams, runbook): https://claude.ai/code/artifact/a80fe9ea-2d57-49ea-b7ff-c3b4785db2a4 — published from `docs/foundationstereo-live.html`, republish from that same path |
-| robot | phantom13 (rebooted ~14:08 PDT 2026-08-22). **`foundationstereo` (depth) pod RUNNING and Ready** — publishing `/depth_image` at **2.0 Hz**, viewer on :9310 with `--show-left`. The `foundationstereo-stream` passthrough pod was DELETED to free hostPort 9310 (both bind it; only one can run). OKVIS2-X is down, so this is the only `/depth_image` writer. Image `thor-1d58549d9953…` pulled (6.95 GB, 4m41s), selftest passed on the node |
+| robot | phantom13 (rebooted ~14:08 PDT 2026-08-22). **`foundationstereo` (depth) pod RUNNING and Ready** — publishing `/depth_image` at **2.0 Hz**, viewer on :9310 showing **three panes — rectified left | rectified right | depth** (`--show-left --show-right`). The `foundationstereo-stream` passthrough pod was DELETED to free hostPort 9310 (both bind it; only one can run). OKVIS2-X is down, so this is the only `/depth_image` writer. Image `thor-1d58549d9953…` pulled (6.95 GB, 4m41s), selftest passed on the node |
 | models | **STAGED.** `23-51-11/{model_best_bp2.pth,cfg.yaml}` in `/etc/phantomos/foundationstereo-models/` — md5 `fed9cbbb6f139e64520153d1f469f698` / `56ab75b42a5424b36c9a0d5227d0e592`, identical to the workstation copy in `pretrained_models/` (gitignored). 3.30 GB, scp took 4m07s (~14 MiB/s over the LAN). `cfg.yaml` has **no `vit_size`** key — `load_model()` defaults it to `vitl`, which is right for this folder |
 
 `git push` from this workstation is permitted (a permission rule was added
@@ -108,10 +108,16 @@ Depth is DEPLOYED and publishing (see §1). What is left:
 - The two `Update readme.md` commits on origin were made in the GitHub web
   UI; anything committed there diverges this clone — fetch + rebase, as done
   for `4003276`.
-- **The stream pod's code lives in a ConfigMap, not the image** (the pinned
-  tag predates `scripts/stream_queues.py`). Editing the repo file changes
-  NOTHING on the robot until the ConfigMap is regenerated and the pod
-  deleted + re-applied; the recreate command is in the manifest header.
+- **BOTH pods now run code from ConfigMaps, not from the image** — the pinned
+  tag predates `scripts/stream_queues.py` and the three-pane viewer.
+  `fs-stream-code` (stream_queues.py + viewer.py) and `fs-live-code`
+  (run_live_dma.py + viewer.py) are mounted subPath OVER the image copies.
+  Editing a repo file changes NOTHING on the robot until the ConfigMap is
+  regenerated AND the pod is deleted + re-applied; both recreate commands sit
+  in the respective manifest headers. Keep viewer.py identical in both maps.
+- A bare Pod's spec is immutable: `kubectl apply` on a changed args/mounts
+  block fails with "pod updates may not change fields other than …image".
+  Delete, then apply.
 - Pulling this image on Thor takes ~**5 min** (6.95 GB): a pod stuck in
   `ContainerCreating` for minutes is normal the first time, and
   `k0s ctr -n k8s.io content active` also lists 18-hour-old stale ingests

@@ -75,6 +75,9 @@ def parse_args():
                    help="throttle the loop (0 = run at whatever the model manages)")
     p.add_argument("--show-left", action="store_true",
                    help="stream the rectified left eye beside the depth pane")
+    p.add_argument("--show-right", action="store_true",
+                   help="also stream the rectified right eye; with --show-left "
+                        "that is the three-pane view (left | right | depth)")
     return p.parse_args()
 
 
@@ -211,7 +214,9 @@ def main():
                           f"infer {infer_ms:.0f} ms  sync {pair.sync_delta_ms:.1f} ms")
                 store.set_bgr(render_depth_pane(
                     depth_mm, args.viz_max_m,
-                    left_rgb=left_r if args.show_left else None, footer=footer))
+                    left_rgb=left_r if args.show_left else None,
+                    right_rgb=right_r if args.show_right else None,
+                    footer=footer))
                 store.stats = _stats(source, publisher, rate_hz, n_frames,
                                      infer_ms=infer_ms, sync_ms=pair.sync_delta_ms)
 

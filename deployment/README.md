@@ -81,11 +81,19 @@ k0s kubectl -n positronic run fs-selftest --rm -it --restart=Never \
 2. Confirm the cameras are live: `ls -la /dev/shm/video_meta_cam*` and check
    the mtimes tick. (Do NOT trust `detect-cameras.sh` — the producer pod
    holds the USB devices.)
-3. Edit the `image:` line in `foundationstereo.yaml`, then:
+3. Check the `image:` line in `foundationstereo.yaml`, refresh the interim
+   code ConfigMap (the pinned tag predates the three-pane viewer — see the
+   manifest header; skip this once a newer tag is published), then apply:
    ```bash
+   k0s kubectl -n positronic create configmap fs-live-code \
+     --from-file=run_live_dma.py=scripts/run_live_dma.py \
+     --from-file=viewer.py=dma_live/viewer.py \
+     --dry-run=client -o yaml | k0s kubectl apply -f -
    k0s kubectl apply -f deployment/foundationstereo.yaml
    k0s kubectl -n positronic logs -f foundationstereo
    ```
+   A bare Pod's spec is immutable: changing args/mounts is delete + apply,
+   not apply alone (the error names only `image` as mutable).
 4. Trust the queue only once its head ADVANCES (an orphaned segment from a
    dead producer reads perfectly and lies):
    ```bash
@@ -127,6 +135,7 @@ than stale depth.
 | `--sync-tol-ms` | 5.0 | max L/R capture delta (rig `timestamp_tolerance`) |
 | `--viz-max-m` | 5.0 | fixed colormap span |
 | `--show-left` | off | stream the rectified left eye beside the depth |
+| `--show-right` | off | also stream the rectified right eye — with `--show-left` that is the three-pane view (left \| right \| depth) |
 
 ## CI / images
 

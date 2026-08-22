@@ -19,7 +19,20 @@
 #      (the mk13 rig yaml currently enables it). Run only one publisher, or
 #      give this pod --queue /depth_image_fs.
 #
+# INTERIM CODE OVERRIDE (delete once CI publishes a tag newer than the three-
+# pane viewer): the pinned image predates `--show-right`, so run_live_dma.py
+# and dma_live/viewer.py arrive in a ConfigMap and are mounted OVER the image's
+# copies (subPath). The entrypoint dispatcher is untouched — `args: [live, ...]`
+# still starts the same path. Regenerate after ANY edit to those two files, or
+# the robot keeps running the old code:
+#
+#   k0s kubectl -n positronic create configmap fs-live-code \
+#     --from-file=run_live_dma.py=scripts/run_live_dma.py \
+#     --from-file=viewer.py=dma_live/viewer.py \
+#     --dry-run=client -o yaml | k0s kubectl apply -f -
+#
 # Viewer: http://phantom13:9310/  (MJPEG; /stats.json for counters).
+# Three panes, pipeline order: rectified left | rectified right | depth.
 # =============================================================================
 apiVersion: v1
 kind: Pod
@@ -56,9 +69,11 @@ spec:
         - --port=9310
         - --valid-iters=16
         - --z-far=10.0
-        # Rectified left eye beside the depth pane: the only cheap way to see
-        # WHY a region came out invalid (texture-less wall vs occlusion).
+        # Both rectified eyes beside the depth pane: the only cheap way to see
+        # WHY a region came out invalid (texture-less wall vs occlusion), and
+        # whether the same feature really lands on the same row in both eyes.
         - --show-left
+        - --show-right
       env:
         - { name: OMP_NUM_THREADS, value: "4" }
         - { name: NVIDIA_VISIBLE_DEVICES, value: all }
@@ -84,6 +99,15 @@ spec:
         - { name: okvis-config, mountPath: /etc/okvis, readOnly: true }
         - { name: fs-models, mountPath: /fs-models, readOnly: true }
         - { name: output, mountPath: /output }
+        # Interim: the three-pane viewer, ahead of the pinned image (see header).
+        - name: live-code
+          mountPath: /home/FoundationStereo/scripts/run_live_dma.py
+          subPath: run_live_dma.py
+          readOnly: true
+        - name: live-code
+          mountPath: /home/FoundationStereo/dma_live/viewer.py
+          subPath: viewer.py
+          readOnly: true
       resources:
         requests: { cpu: "4", memory: "16Gi" }
         limits: { cpu: "4", memory: "16Gi" }
@@ -100,3 +124,7 @@ spec:
       hostPath: { path: /etc/phantomos/foundationstereo-models, type: DirectoryOrCreate }
     - name: output
       hostPath: { path: /data/foundationstereo, type: DirectoryOrCreate }
+    - name: live-code
+      configMap:
+        name: fs-live-code
+        defaultMode: 0444

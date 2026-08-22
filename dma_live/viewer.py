@@ -73,9 +73,16 @@ def render_depth_pane(
     depth_mm: np.ndarray,
     viz_max_m: float,
     left_rgb: np.ndarray | None = None,
+    right_rgb: np.ndarray | None = None,
     footer: str = "",
 ) -> np.ndarray:
-    """Colorized depth (optionally beside the rectified left eye), BGR uint8."""
+    """Colorized depth, optionally preceded by the rectified eyes, BGR uint8.
+
+    Panes read left to right in the order the pipeline sees them: left eye,
+    right eye, depth. Passing both eyes gives the three-pane view — the one
+    that makes a bad disparity legible, because the same feature has to sit at
+    the same row in both eyes for the depth beside it to mean anything.
+    """
     valid = depth_mm != 0
     d_m = depth_mm.astype(np.float32) / 1000.0
     t = np.clip(d_m / max(viz_max_m, 1e-3), 0.0, 1.0)
@@ -85,11 +92,24 @@ def render_depth_pane(
     pane = cv2.applyColorMap(idx, cv2.COLORMAP_TURBO)
     pane[~valid] = 0
 
-    if left_rgb is not None:
-        left_bgr = cv2.cvtColor(left_rgb, cv2.COLOR_RGB2BGR)
-        if left_bgr.shape[:2] != pane.shape[:2]:
-            left_bgr = cv2.resize(left_bgr, (pane.shape[1], pane.shape[0]))
-        pane = np.concatenate([left_bgr, pane], axis=1)
+    eyes = []
+    for eye in (left_rgb, right_rgb):
+        if eye is None:
+            continue
+        eye_bgr = cv2.cvtColor(eye, cv2.COLOR_RGB2BGR)
+        if eye_bgr.shape[:2] != pane.shape[:2]:
+            eye_bgr = cv2.resize(eye_bgr, (pane.shape[1], pane.shape[0]))
+        eyes.append(eye_bgr)
+    if eyes:
+        # A 1-px seam: without it two similar rectified eyes read as one wide
+        # image and the pane boundary is impossible to find by eye.
+        seam = np.full((pane.shape[0], 1, 3), 60, dtype=np.uint8)
+        parts = []
+        for part in eyes + [pane]:
+            if parts:
+                parts.append(seam)
+            parts.append(part)
+        pane = np.concatenate(parts, axis=1)
 
     strip = np.zeros((22, pane.shape[1], 3), dtype=np.uint8)
     strip[:] = (24, 22, 20)
