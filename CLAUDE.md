@@ -36,11 +36,11 @@ canonical Python video reader, vendored byte-identical); deployed for real on
 | what | value |
 |---|---|
 | remote | `git@github.com:foundationbot/FoundationStereo.git` (moved from the Ketan13294 fork this session) |
-| branch head | **PUSHED through `c212df2`**, then three more local commits: the recalibration reference copy, the manifest cutover, and the depth-pane colouriser shared with vio_tuner. **The pinned tag `thor-c212df2…` predates the colouriser**, so the robot would still show the old TURBO pane — pushing and re-pinning is what makes the two tools match |
+| branch head | **PUSHED through `50c4d50`** — `0355d38` calib reference copy, `1b83f67` manifest cutover off the ConfigMaps, `50c4d50` the vio_tuner colouriser. CI green on all of it. One uncommitted change on top: both manifests re-pinned to the `50c4d50` tag |
 | CI | **fully green on `c212df2`** as well as `1d58549` — base-thor, base-amd64, build-*, hold-publish (approved), publish-thor, publish-amd64, merge-branch all success (read via `gh api .../commits/<sha>/status`; this workstation's Docker Hub user cannot pull the repo, so verify tags on the robot, not here) |
 | artifact | repo guide (functionality, diagrams, runbook): https://claude.ai/code/artifact/a80fe9ea-2d57-49ea-b7ff-c3b4785db2a4 — published from `docs/foundationstereo-live.html`, republish from that same path |
 | robot | phantom13. **NO foundationstereo pod is running** — it ran 18:57–~19:17 PDT at 2.12 Hz on the new calibration (three panes, `--show-left --show-right`), then the user deleted it and brought **okvis2x up instead**, which is running now. **OKVIS therefore owns `/depth_image`** (`ui_publish_depth: true`) — see §4.3. Only one of `foundationstereo` / `foundationstereo-stream` can run anyway (both bind hostPort 9310) |
-| image on node | **BOTH tags in containerd**: the old `thor-1d58549d9953…` (selftested on the node) and the new **`thor-c212df24bec88963e6e3ac1840edbed8364616ab`** (`sha256:28edcebd…`), pulled 2026-08-22 evening with `k0s ctr -n k8s.io images pull` using the cluster's own `dockerhub-creds`. That pull moved only **2.1 MiB in 2.5 s** — every layer but the app layer is shared with the previous tag, so a same-branch retag is nearly free. **The new tag has NOT been selftested on the node** |
+| image on node | **THREE tags in containerd**: `thor-1d58549d9953…` (the only one selftested on the node), `thor-c212df24bec…` (`sha256:28edcebd…`), and the one both manifests now pin, **`thor-50c4d50d8ce1faefe528e79e7b7dfe8554548f42`** (`sha256:03a38e75…`). Pulled with `k0s ctr -n k8s.io images pull` using the cluster's own `dockerhub-creds`. Same-branch retags are nearly free: 2.1 MiB / 2.5 s and 3.1 MiB / 2.7 s, because only the app layer differs. **Neither new tag has been selftested on the node** |
 | calibration | **RECALIBRATED 2026-08-22** (cameras repositioned in the rigid head; IMU unmoved). `/etc/phantomos/okvis/mk13_stereo.yaml` on the node ALREADY carries it — it was not touched this session. Rectified **baseline 0.0790 m, fx 191.77** (was 0.0431 m / 186.34), raw relative rotation **21.34°** (was 0.60°), eyes/queues unchanged (left=cam2, right=cam1), still 512×320. Reference copy committed-to-be at `deployment/calib/mk13_stereo.yaml`; the old pre-move file is at `~/Desktop/calib-phantom13/pipeline/mk13_stereo.yaml` |
 | models | **STAGED.** `23-51-11/{model_best_bp2.pth,cfg.yaml}` in `/etc/phantomos/foundationstereo-models/` — md5 `fed9cbbb6f139e64520153d1f469f698` / `56ab75b42a5424b36c9a0d5227d0e592`, identical to the workstation copy in `pretrained_models/` (gitignored). 3.30 GB, scp took 4m07s (~14 MiB/s over the LAN). `cfg.yaml` has **no `vit_size`** key — `load_model()` defaults it to `vitl`, which is right for this folder |
 
@@ -136,10 +136,10 @@ Depth is NOT running right now — okvis2x has the robot (see §1). What is left
    it from `/fs-models`. The shm/rectify/publish layers do not change.
    Cheaper knobs first: `--valid-iters` below 16, or the ViT-small checkpoint
    `11-33-40` (same Drive folder) — both trade accuracy for rate.
-2. **Push the colouriser commits and re-pin both manifests** to the tag CI
-   cuts from them — `thor-c212df2…` predates the shared ramp, so until then
-   the robot's pane and the tuner's still disagree.
-   Also still owed: selftest the tag **ON THE NODE** before trusting it —
+2. ~~Push the colouriser commits and re-pin both manifests.~~ DONE — both
+   pin `thor-50c4d50…`, which is pulled on the node. **Nothing has been
+   applied**, so the robot is still running no foundationstereo pod at all.
+   Still owed before trusting it: selftest the tag **ON THE NODE** before trusting it —
    a green build is not proof (§5). The image is already pulled, so it is one
    command, the one in `deployment/README.md` under "Every deploy".
 3. **`/depth_image` ownership is now LIVE, not hypothetical.** okvis2x is

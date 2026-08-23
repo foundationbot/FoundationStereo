@@ -41,9 +41,10 @@ spec:
   # nvidia runtime nor competes with a GPU workload for it.
   containers:
     - name: stream
-      # CI-published on c212df2 (2026-08-22 evening), pulled into phantom13's
-      # containerd. NOT yet selftested on the node — see deployment/README.md.
-      image: foundationbot/foundationstereo:thor-c212df24bec88963e6e3ac1840edbed8364616ab
+      # CI-published on 50c4d50 (2026-08-22 evening), pulled into phantom13's
+      # containerd (sha256:03a38e75…). NOT yet selftested on the node — see
+      # deployment/README.md.
+      image: foundationbot/foundationstereo:thor-50c4d50d8ce1faefe528e79e7b7dfe8554548f42
       imagePullPolicy: IfNotPresent
       args:
         - stream

@@ -51,13 +51,15 @@ spec:
   runtimeClassName: nvidia
   containers:
     - name: foundationstereo
-      # CI-published on c212df2 (2026-08-22 evening): base-*, build-*, publish-*
-      # all green, and the image is PULLED into phantom13's containerd
-      # (sha256:28edcebd…, only 2.1 MiB of new layers over the previous tag).
+      # CI-published on 50c4d50 (2026-08-22 evening) — the first tag whose depth
+      # pane uses vio_tuner's ramp, colorbar and percentile span, so this pane
+      # and the tuner's finally agree. base-*, build-*, publish-* all green, and
+      # the image is PULLED into phantom13's containerd (sha256:03a38e75…, 3.1
+      # MiB of new layers — everything else is shared with the earlier tags).
       # NOT YET selftested on the node — run the fs-selftest from
       # deployment/README.md before trusting it. The sha tag cannot drift under
       # us the way a branch-date tag can be re-cut.
-      image: foundationbot/foundationstereo:thor-c212df24bec88963e6e3ac1840edbed8364616ab
+      image: foundationbot/foundationstereo:thor-50c4d50d8ce1faefe528e79e7b7dfe8554548f42
       imagePullPolicy: IfNotPresent
       args:
         - live
