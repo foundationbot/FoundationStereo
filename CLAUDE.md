@@ -1,4 +1,4 @@
-# CLAUDE.md — FoundationStereo session handoff (2026-08-22, afternoon)
+# CLAUDE.md — FoundationStereo session handoff (2026-08-22, evening)
 
 Live working context for this repo. Deeper reference lives in
 **`docs/CLAUDE.md`** (wire contracts byte-for-byte, the full traps list, CI
@@ -36,10 +36,12 @@ canonical Python video reader, vendored byte-identical); deployed for real on
 | what | value |
 |---|---|
 | remote | `git@github.com:foundationbot/FoundationStereo.git` (moved from the Ketan13294 fork this session) |
-| branch head | local `7824a73`; **four commits UNPUSHED** on top of pushed `1d58549` — `c83bc2c` passthrough app, `bb3d5da` handoff, `ea875c4` pinned tag + `--show-left`, `7824a73` three-pane viewer. Pushing triggers CI and another `hold-publish`, and is what finally retires the ConfigMap overrides in §5 |
-| CI | **fully green on `1d58549`** — base-thor, base-amd64, build-*, hold-publish (approved), publish-thor, publish-amd64, merge-branch all success (read via `gh api .../commits/<sha>/status`; this workstation's Docker Hub user cannot pull the repo, so verify tags on the robot, not here) |
+| branch head | **PUSHED through `c212df2`**, then three more local commits: the recalibration reference copy, the manifest cutover, and the depth-pane colouriser shared with vio_tuner. **The pinned tag `thor-c212df2…` predates the colouriser**, so the robot would still show the old TURBO pane — pushing and re-pinning is what makes the two tools match |
+| CI | **fully green on `c212df2`** as well as `1d58549` — base-thor, base-amd64, build-*, hold-publish (approved), publish-thor, publish-amd64, merge-branch all success (read via `gh api .../commits/<sha>/status`; this workstation's Docker Hub user cannot pull the repo, so verify tags on the robot, not here) |
 | artifact | repo guide (functionality, diagrams, runbook): https://claude.ai/code/artifact/a80fe9ea-2d57-49ea-b7ff-c3b4785db2a4 — published from `docs/foundationstereo-live.html`, republish from that same path |
-| robot | phantom13 (rebooted ~14:08 PDT 2026-08-22). **`foundationstereo` (depth) pod RUNNING and Ready** — publishing `/depth_image` at **2.1 Hz** (re-applied 14:49 PDT for the three-pane view), viewer on :9310 showing **three panes — rectified left | rectified right | depth** (`--show-left --show-right`). The `foundationstereo-stream` passthrough pod was DELETED to free hostPort 9310 (both bind it; only one can run). OKVIS2-X is down, so this is the only `/depth_image` writer. Image `thor-1d58549d9953…` pulled (6.95 GB, 4m41s), selftest passed on the node |
+| robot | phantom13. **NO foundationstereo pod is running** — it ran 18:57–~19:17 PDT at 2.12 Hz on the new calibration (three panes, `--show-left --show-right`), then the user deleted it and brought **okvis2x up instead**, which is running now. **OKVIS therefore owns `/depth_image`** (`ui_publish_depth: true`) — see §4.3. Only one of `foundationstereo` / `foundationstereo-stream` can run anyway (both bind hostPort 9310) |
+| image on node | **BOTH tags in containerd**: the old `thor-1d58549d9953…` (selftested on the node) and the new **`thor-c212df24bec88963e6e3ac1840edbed8364616ab`** (`sha256:28edcebd…`), pulled 2026-08-22 evening with `k0s ctr -n k8s.io images pull` using the cluster's own `dockerhub-creds`. That pull moved only **2.1 MiB in 2.5 s** — every layer but the app layer is shared with the previous tag, so a same-branch retag is nearly free. **The new tag has NOT been selftested on the node** |
+| calibration | **RECALIBRATED 2026-08-22** (cameras repositioned in the rigid head; IMU unmoved). `/etc/phantomos/okvis/mk13_stereo.yaml` on the node ALREADY carries it — it was not touched this session. Rectified **baseline 0.0790 m, fx 191.77** (was 0.0431 m / 186.34), raw relative rotation **21.34°** (was 0.60°), eyes/queues unchanged (left=cam2, right=cam1), still 512×320. Reference copy committed-to-be at `deployment/calib/mk13_stereo.yaml`; the old pre-move file is at `~/Desktop/calib-phantom13/pipeline/mk13_stereo.yaml` |
 | models | **STAGED.** `23-51-11/{model_best_bp2.pth,cfg.yaml}` in `/etc/phantomos/foundationstereo-models/` — md5 `fed9cbbb6f139e64520153d1f469f698` / `56ab75b42a5424b36c9a0d5227d0e592`, identical to the workstation copy in `pretrained_models/` (gitignored). 3.30 GB, scp took 4m07s (~14 MiB/s over the LAN). `cfg.yaml` has **no `vit_size`** key — `load_model()` defaults it to `vitl`, which is right for this folder |
 
 `git push` from this workstation is permitted (a permission rule was added
@@ -47,9 +49,42 @@ mid-session after the auto-mode classifier blocked it twice).
 
 ## 2. Verified this session (measured, not assumed)
 
-- Rectified baseline from the real `mk13_stereo.yaml`: **0.0431 m** (matches
-  Kalibr cam-cam distance); left = video queue **2**, right = queue **1**;
-  rectified output 512×320, fx≈186.3.
+- Rectified geometry from the real `mk13_stereo.yaml`, run through
+  `dma_live/calib.py` itself: **baseline 0.0790 m, fx 191.77** at 512×320
+  (post-recalibration; the pre-move file gave 0.0431 m / 186.34). Left = video
+  queue **2**, right = queue **1** — unchanged. The new rig has **21.34°** of
+  raw relative camera rotation, and `cv2.fisheye.stereoRectify` absorbs it
+  completely: remapping an all-white source leaves **99.3% / 99.2%** of each
+  rectified eye filled and **98.5% two-eye overlap** at 106.3°H × 79.7°V, so
+  nothing downstream needed changing. Live log line confirms it:
+  `left=cam2 right=cam1 -> 512x320 fx=191.77 baseline=0.0790 m`.
+- The node's calibration and the robot's agree byte-for-byte in the blocks
+  this node reads. The Desktop copy differs from `/etc/phantomos/okvis/`'s in
+  exactly **three lines**, all OKVIS-only debug/visualisation toggles —
+  `display_matches`, `use_rerun`, `ui_publish_vio_features`. Staging the
+  Desktop file verbatim would silently flip OKVIS's Rerun on, so DON'T: check
+  the diff before ever overwriting that host config.
+- The depth pane is now colourised by the SAME code as OKVIS2-X's
+  `tools/vio_tuner/depth.py`: the 8-stop near=warm→far=cool ramp is copied
+  anchor-for-anchor (asserted against that file by parsing it), invalid is pure
+  black, the burnt-in colorbar and 34 px legend match, and the JPEG quality
+  dropped 85→80 to match `JPEG_Q`. Default span is now the tuner's per-frame
+  2nd–98th percentile AUTOSCALE (`--viz-max-m 0`); pass `--viz-max-m N` for the
+  old fixed 0..N m. Measured: percentile span rejects saturated pixels
+  (0.86–3.94 m where min/max would say 0.80–60.0), a flat wall widens to a
+  0.1 m band, and every ramp stop stays far from black (min channel sum 182).
+- `/stats.json` gained a `depth` block — `valid_frac`, `min_m`/`med_m`/`max_m`,
+  `intrinsics` — mirroring the tuner's `/api/status`. It exists because the
+  pane is a JPEG: chroma subsampling smears exactly the depth boundaries the
+  colour map encodes, so no number should ever be eyedropped off the stream.
+- The ConfigMap era is OVER: `c212df2` is built into a published image, so
+  both manifests now run the image's own `run_live_dma.py`, `viewer.py` and
+  `stream_queues.py`. Verified by parsing both manifests — no `configMap`
+  anywhere, and mounts↔volumes balance exactly (`shm`, `okvis-config`,
+  `fs-models`, `output` for depth; `shm`, `okvis-config` for stream). The
+  `fs-live-code` / `fs-stream-code` ConfigMaps are still in ns `positronic`,
+  now unreferenced — they are the only way back to the interim shape, so they
+  were left in place deliberately.
 - `/depth_image` segment: **exactly 1 311 424 B**; pixel-exact publish/read
   round trip through the real `dma_ipc` binding; tombstone-then-unlink on
   `close()` confirmed (segment name gone afterwards).
@@ -92,7 +127,7 @@ exact invocation CI uses**, not a heredoc with hand-built sys.path.
 
 ## 4. Next actions, in order
 
-Depth is DEPLOYED and publishing (see §1). What is left:
+Depth is NOT running right now — okvis2x has the robot (see §1). What is left:
 
 1. **Decide on TensorRT.** 2.0 Hz is the whole question — if the consumer
    needs more, export via `scripts/make_onnx.py` (H/W and iters are BAKED at
@@ -101,15 +136,18 @@ Depth is DEPLOYED and publishing (see §1). What is left:
    it from `/fs-models`. The shm/rectify/publish layers do not change.
    Cheaper knobs first: `--valid-iters` below 16, or the ViT-small checkpoint
    `11-33-40` (same Drive folder) — both trade accuracy for rate.
-2. Push the four local commits so CI bakes both the `stream` app and the
-   three-pane viewer into an image. Then BOTH manifests shed their interim
-   overrides: `foundationstereo-stream.yaml` drops its ConfigMap and
-   `command:` for `args: [stream, ...]`, `foundationstereo.yaml` drops the
-   `fs-live-code` mounts. Verify the new tag on the node before switching.
-3. Before OKVIS2-X comes back up: settle the `/depth_image` ownership split.
-   The mk13 rig yaml has `ui_publish_depth: true`, so a restarted OKVIS makes
-   two writers on one ring. Either turn that off there or run this pod with
-   `--queue /depth_image_fs`.
+2. **Push the colouriser commits and re-pin both manifests** to the tag CI
+   cuts from them — `thor-c212df2…` predates the shared ramp, so until then
+   the robot's pane and the tuner's still disagree.
+   Also still owed: selftest the tag **ON THE NODE** before trusting it —
+   a green build is not proof (§5). The image is already pulled, so it is one
+   command, the one in `deployment/README.md` under "Every deploy".
+3. **`/depth_image` ownership is now LIVE, not hypothetical.** okvis2x is
+   running with `ui_publish_depth: true`, so it is the writer. The depth
+   manifest still says `--queue=/depth_image`; applying it as-is would put two
+   writers on one ring. Either flip the manifest to `--queue=/depth_image_fs`
+   (one line — and every consumer must follow) or turn OKVIS's depth publish
+   off. Left unmade deliberately: it is a consumer-facing decision.
 4. Only one of `foundationstereo` and `foundationstereo-stream` can run at a
    time (both take hostPort 9310). Swapping = delete one, apply the other.
 
@@ -124,13 +162,24 @@ Depth is DEPLOYED and publishing (see §1). What is left:
 - The two `Update readme.md` commits on origin were made in the GitHub web
   UI; anything committed there diverges this clone — fetch + rebase, as done
   for `4003276`.
-- **BOTH pods now run code from ConfigMaps, not from the image** — the pinned
-  tag predates `scripts/stream_queues.py` and the three-pane viewer.
-  `fs-stream-code` (stream_queues.py + viewer.py) and `fs-live-code`
-  (run_live_dma.py + viewer.py) are mounted subPath OVER the image copies.
-  Editing a repo file changes NOTHING on the robot until the ConfigMap is
-  regenerated AND the pod is deleted + re-applied; both recreate commands sit
-  in the respective manifest headers. Keep viewer.py identical in both maps.
+- **The depth ramp is a CROSS-REPO contract.** `_RAMP_NEAR_TO_FAR` in
+  `dma_live/viewer.py` and in OKVIS2-X `tools/vio_tuner/depth.py` must stay
+  identical or the same depth reads differently in the two tools. The selftest
+  pins the stop count and the near-warm/far-cool ordering, and it checks no
+  stop approaches black — black is reserved for INVALID, and a far pixel that
+  looked black would read as a hole.
+- ~~BOTH pods run code from ConfigMaps~~ — RETIRED 2026-08-22 evening, but
+  worth remembering how it read: a subPath mount over
+  `/home/FoundationStereo/scripts/run_live_dma.py` wins no matter what the
+  image holds, so bumping `image:` alone would have changed NOTHING. The mount
+  and the tag had to move together. The now-unreferenced `fs-live-code` /
+  `fs-stream-code` ConfigMaps still exist in the cluster.
+- **A reboot deletes the pod outright.** `restartPolicy: Never` + bare Pod =
+  nothing brings it back; after phantom13's 18:53 reboot the pod was simply
+  absent from `get pods` and `/dev/shm/depth_image` was gone. What SURVIVES a
+  reboot: the ConfigMaps (etcd) and the image in containerd (so no 5-minute
+  re-pull). What does NOT: the pod, and `/tmp/fs-stream/` on the node. Recovery
+  is just `scp` the manifest back and `k0s kubectl apply` — ~90 s to 2.1 Hz.
 - A bare Pod's spec is immutable: `kubectl apply` on a changed args/mounts
   block fails with "pod updates may not change fields other than …image".
   Delete, then apply.
@@ -154,4 +203,9 @@ Depth is DEPLOYED and publishing (see §1). What is left:
   state, and it is committed, which a memory file is not.
 - Robot-side scratch: the staged manifests + ConfigMap sources sit in
   `/tmp/fs-stream/` on phantom13 (not `/etc/phantom*`), which is where the
-  `k0s kubectl apply` commands above were run from.
+  `k0s kubectl apply` commands above were run from. **A reboot wipes it** —
+  re-`scp` `deployment/foundationstereo.yaml` there before re-applying.
+- This workstation CANNOT pull the image: `docker manifest inspect
+  foundationbot/foundationstereo:amd64-…` returns `denied: requested access to
+  the resource is denied`. Confirmed 2026-08-22 — the robot is the only place
+  the image can be run, short of building it locally.

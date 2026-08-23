@@ -17,9 +17,12 @@ Everything below was verified on 2026-08-21 unless marked otherwise.
 **Live state moved to the repo-root `CLAUDE.md` (session handoff) — it wins
 over anything here.** Snapshot when this file was last touched (2026-08-22):
 CI fully green and published on `1d58549`; the depth pod is RUNNING on
-phantom13 at ~2.1 Hz with the checkpoint staged; four commits after `1d58549`
-are local-only, and while they are, both pods run code from ConfigMaps mounted
-over the image (root `CLAUDE.md` §5).
+phantom13 at ~2.1 Hz with the checkpoint staged, on the **2026-08-22
+recalibration** (baseline 0.0790 m — see root `CLAUDE.md` §1). As of the
+evening the branch is pushed through `c212df2`, CI is green on it, and BOTH
+manifests run the image's own code — the ConfigMap override era is over. No
+foundationstereo pod is running: okvis2x has the robot and owns
+`/depth_image`.
 - Deployment target: **phantom13, k0s/containerd** (no docker daemon on the
   robot). `deployment/foundationstereo.yaml` passed a server-side dry-run
   against the live cluster; `dockerhub-creds`, runtimeclass `nvidia`, and the
@@ -50,6 +53,11 @@ dma-video pod ──► /dev/shm/video_meta_cam{2,1} + video_frames_cam{2,1}
   from is still worth looking at, so the delta goes in the footer instead.
   The viewer renders up to three panes (`--show-left --show-right` on the
   depth node): rectified left | rectified right | depth, in pipeline order.
+- The depth pane's colour map is shared with OKVIS2-X
+  `tools/vio_tuner/depth.py` — same 8-stop near=warm→far=cool ramp, same pure
+  black for INVALID, same 34 px burnt-in colorbar, same JPEG q80, and the same
+  per-frame 2nd–98th percentile autoscale. Keep the two in step; the selftest
+  asserts the ramp's shape but only this note says WHY it has that shape.
 - `dma_live/video_queue_reader.py` is **vendored byte-identical** from
   `DMA.streams/python/dma_video/video_queue_reader.py` (same convention as
   positronic_control and dino_vision). Do not edit it here; fix the source
@@ -58,8 +66,13 @@ dma-video pod ──► /dev/shm/video_meta_cam{2,1} + video_frames_cam{2,1}
   `/etc/phantomos/okvis/mk13_stereo.yaml` (mounted read-only at `/etc/okvis`).
   Eyes and queues come from it: on phantom13 **left = queue 2, right =
   queue 1** (the head_camera.json labels are swapped — 2026-08-16 role fix).
-  Rectified at 512×320: fx≈186.3, **baseline 0.0431 m** (measured with the
-  real file; matches Kalibr's cam-cam distance).
+  Rectified at 512×320: fx≈**191.77**, **baseline 0.0790 m** (measured with
+  the real file, post-recalibration; matches Kalibr's cam-cam distance). The
+  pre-2026-08-22 rig gave fx≈186.3 / 0.0431 m — the cameras were repositioned
+  in the head, adding **21.34°** of raw relative rotation, which
+  `cv2.fisheye.stereoRectify` absorbs with 98.5% two-eye overlap left over.
+  These numbers move whenever the rig is recalibrated: read them off the
+  node's log line, never from this file.
 
 ## 2. Wire contracts (do not re-derive — these were measured)
 
@@ -155,8 +168,10 @@ record 327760 B · slot stride 327808 · capacity 4 · segment 1311424 B
 - Mounts: `/etc/phantomos/okvis → /etc/okvis` (ro, calibration),
   `/etc/phantomos/foundationstereo-models → /fs-models` (ro, checkpoint),
   `/data/foundationstereo → /output`.
-- The manifest's `image:` is a deliberate `CHANGEME` — set it to a verified
-  CI tag before applying.
+- The manifest's `image:` is pinned to a sha tag, not `CHANGEME` any more:
+  `thor-c212df24bec88963e6e3ac1840edbed8364616ab`, pulled on phantom13 but
+  **not yet selftested there**. A sha tag cannot drift the way a branch-date
+  tag can be re-cut, which is why both manifests use one.
 - Stage the checkpoint once:
   `scp pretrained_models/23-51-11/{model_best_bp2.pth,cfg.yaml} root@phantom13:/etc/phantomos/foundationstereo-models/23-51-11/`
 
@@ -174,5 +189,8 @@ record 327760 B · slot stride 327808 · capacity 4 · segment 1311424 B
    `/fs-models`. The shm/rectify/publish layers don't change. Cheaper knobs
    first: fewer `--valid-iters`, or the ViT-small `11-33-40` checkpoint.
 3. Decide the `/depth_image` ownership split vs OKVIS (`--queue` flag exists).
+   No longer hypothetical — okvis2x is RUNNING and publishing that ring, so
+   the depth manifest's `--queue=/depth_image` is a collision waiting for
+   whoever applies it next.
 4. Consider pinning `DMA_COMMON_TAG` to an immutable sha-style tag once
    dma-common's `feat/AI-1125` merges.

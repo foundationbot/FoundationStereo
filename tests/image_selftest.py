@@ -154,10 +154,22 @@ def _():
 
     depth = np.zeros((320, 512), np.uint16)
     depth[100:200, 100:200] = 1500
-    pane = render_depth_pane(depth, viz_max_m=5.0, footer="selftest")
-    assert pane.ndim == 3 and pane.shape[1] == 512
-    assert pane[150, 150].any(), "valid pixels must be coloured"
-    assert not pane[10, 10].any(), "invalid pixels must be black"
+    for kwargs in ({"viz_max_m": 5.0}, {}):  # fixed span, then the autoscale
+        pane = render_depth_pane(depth, footer="selftest", **kwargs)
+        assert pane.ndim == 3 and pane.shape[1] == 512
+        assert pane[150, 150].any(), "valid pixels must be coloured"
+        assert not pane[10, 10].any(), "invalid pixels must be black"
+
+    # The ramp is shared with OKVIS2-X tools/vio_tuner/depth.py. Pure black is
+    # reserved for INVALID, so no stop on the ramp may approach it — otherwise
+    # the farthest valid pixel becomes indistinguishable from a hole.
+    from dma_live.viewer import _RAMP_NEAR_TO_FAR, _ramp
+
+    assert len(_RAMP_NEAR_TO_FAR) == 8, "ramp stop count drifted from vio_tuner"
+    stops = _ramp(np.linspace(0.0, 1.0, 256))
+    assert stops.sum(axis=-1).min() > 100.0, "a ramp stop is near-black"
+    near, far = stops[0], stops[-1]
+    assert near[0] > near[2] and far[2] > far[0], "ramp must run near=warm -> far=cool"
 
 
 @check("torch is the CUDA build and the model code imports")

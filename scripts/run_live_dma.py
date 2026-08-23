@@ -69,8 +69,9 @@ def parse_args():
     p.add_argument("--z-far", type=float, default=10.0, help="metres; farther -> invalid")
     p.add_argument("--sync-tol-ms", type=float, default=5.0,
                    help="max |capture delta| between the eyes (rig timestamp_tolerance is 5 ms)")
-    p.add_argument("--viz-max-m", type=float, default=5.0,
-                   help="fixed colormap span for the viewer")
+    p.add_argument("--viz-max-m", type=float, default=0.0,
+                   help="fixed colormap span for the viewer; 0 = autoscale per "
+                        "frame to the 2nd-98th percentile, as vio_tuner does")
     p.add_argument("--max-fps", type=float, default=0.0,
                    help="throttle the loop (0 = run at whatever the model manages)")
     p.add_argument("--show-left", action="store_true",
@@ -216,9 +217,10 @@ def main():
                     depth_mm, args.viz_max_m,
                     left_rgb=left_r if args.show_left else None,
                     right_rgb=right_r if args.show_right else None,
-                    footer=footer))
+                    footer=footer, fx=rect.fx))
                 store.stats = _stats(source, publisher, rate_hz, n_frames,
-                                     infer_ms=infer_ms, sync_ms=pair.sync_delta_ms)
+                                     infer_ms=infer_ms, sync_ms=pair.sync_delta_ms,
+                                     depth=_depth_stats(depth_mm, rect))
 
             if n_frames % 100 == 1:
                 logging.info(
@@ -234,7 +236,31 @@ def main():
         logging.info("stopped after %d frames; %s tombstoned and unlinked", n_frames, args.queue)
 
 
-def _stats(source, publisher, rate_hz, n_frames, waiting=False, infer_ms=None, sync_ms=None):
+def _depth_stats(depth_mm, rect):
+    """The numbers the JPEG pane cannot be trusted for.
+
+    Mirrors vio_tuner's /api/status depth block: chroma subsampling smears the
+    colour-mapped boundaries, so anything quantitative has to come from here
+    rather than from a pixel someone eyedropped off the stream.
+    """
+    valid = depth_mm != 0
+    out = {
+        "valid_frac": round(float(valid.mean()), 4) if valid.size else 0.0,
+        "intrinsics": [round(rect.fx, 2), round(rect.fy, 2),
+                       round(rect.cx, 2), round(rect.cy, 2)],
+        "min_m": None, "med_m": None, "max_m": None,
+    }
+    d = depth_mm[valid]
+    if d.size:
+        d_m = d.astype(np.float32) / 1000.0
+        out["min_m"] = round(float(d_m.min()), 3)
+        out["med_m"] = round(float(np.median(d_m)), 3)
+        out["max_m"] = round(float(d_m.max()), 3)
+    return out
+
+
+def _stats(source, publisher, rate_hz, n_frames, waiting=False, infer_ms=None,
+           sync_ms=None, depth=None):
     return {
         "frames_published": n_frames,
         "sequence": publisher.sequence,
@@ -245,6 +271,7 @@ def _stats(source, publisher, rate_hz, n_frames, waiting=False, infer_ms=None, s
         "decode_fails": source.n_decode_fails,
         "waiting_for_frames": waiting,
         "queue": publisher.queue_name,
+        "depth": depth,
     }
 
 
