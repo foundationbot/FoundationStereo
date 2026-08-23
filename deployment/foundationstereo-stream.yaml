@@ -7,27 +7,14 @@
 # /etc/phantomos/foundationstereo-models. Use it to see what the cameras see
 # (and, with --rectify, what the model WOULD see) before depth is deployable.
 #
-#   k0s kubectl apply -f fs-stream-code.configmap.yaml   # see below
 #   k0s kubectl apply -f foundationstereo-stream.yaml
 #   curl -s http://phantom13:9310/stats.json ; open http://phantom13:9310/
 #
-# INTERIM SHAPE, on purpose: the pinned image (a CI tag from before
-# scripts/stream_queues.py existed) has no `stream` app, so the code is
-# delivered by a ConfigMap and `command:` bypasses the entrypoint dispatcher.
-# Regenerate the ConfigMap from the repo — never hand-edit the copy in the
-# cluster, which is how the two silently diverge:
-#
-#   k0s kubectl -n positronic create configmap fs-stream-code \
-#     --from-file=stream_queues.py=scripts/stream_queues.py \
-#     --from-file=viewer.py=dma_live/viewer.py \
-#     --dry-run=client -o yaml | k0s kubectl apply -f -
-#
-# viewer.py is mounted OVER the image's dma_live/viewer.py (subPath) because
-# the streamer wants its `title` parameter and the /stream.mjpg alias, which
-# the pinned image predates. Once CI publishes a tag containing the `stream`
-# app, delete both mounts and the command override and use:
-#
-#   args: [stream, --calib=/etc/okvis/mk13_stereo.yaml, --port=9310]
+# The ConfigMap + `command:` override is GONE as of 2026-08-22 evening: the
+# pinned tag below is built from c212df2, which contains scripts/stream_queues.py
+# and the viewer's `title` / /stream.mjpg support, so the entrypoint dispatcher
+# runs the image's own copy via `args: [stream, ...]`. `fs-stream-code` in ns
+# positronic is now unreferenced and can be deleted.
 #
 # Restart = delete + re-apply (restartPolicy Never, same as the depth pod).
 # =============================================================================
@@ -54,13 +41,12 @@ spec:
   # nvidia runtime nor competes with a GPU workload for it.
   containers:
     - name: stream
-      # CI-published, selftested tag (publish-thor on 1d58549). The sha tag is
-      # byte-identical to the minted thor-feat-dma-live-depth-<date>.<n>.0.
-      image: foundationbot/foundationstereo:thor-1d58549d99530d71a6dd471ecdc91433b24a21c8
+      # CI-published on c212df2 (2026-08-22 evening), pulled into phantom13's
+      # containerd. NOT yet selftested on the node — see deployment/README.md.
+      image: foundationbot/foundationstereo:thor-c212df24bec88963e6e3ac1840edbed8364616ab
       imagePullPolicy: IfNotPresent
-      workingDir: /home/FoundationStereo
-      command: [python3, /opt/fs-stream/stream_queues.py]
       args:
+        - stream
         - --calib=/etc/okvis/mk13_stereo.yaml # supplies left=cam2 / right=cam1
         - --port=9310
         - --max-width=1280
@@ -83,11 +69,6 @@ spec:
       volumeMounts:
         - { name: shm, mountPath: /dev/shm }
         - { name: okvis-config, mountPath: /etc/okvis, readOnly: true }
-        - { name: stream-code, mountPath: /opt/fs-stream, readOnly: true }
-        - name: stream-code
-          mountPath: /home/FoundationStereo/dma_live/viewer.py
-          subPath: viewer.py
-          readOnly: true
       resources:
         requests: { cpu: "1", memory: "1Gi" }
         limits: { cpu: "2", memory: "2Gi" }
@@ -100,7 +81,3 @@ spec:
     # rectification cannot drift from the VIO's.
     - name: okvis-config
       hostPath: { path: /etc/phantomos/okvis, type: Directory }
-    - name: stream-code
-      configMap:
-        name: fs-stream-code
-        defaultMode: 0444

@@ -20,19 +20,16 @@ eyes" — and with `--rectify`, "is the pair the model would consume actually
 rectified".
 
 ```bash
-# code ships in a ConfigMap while the pinned image predates the `stream` app
-k0s kubectl -n positronic create configmap fs-stream-code \
-  --from-file=stream_queues.py=scripts/stream_queues.py \
-  --from-file=viewer.py=dma_live/viewer.py \
-  --dry-run=client -o yaml | k0s kubectl apply -f -
 k0s kubectl apply -f deployment/foundationstereo-stream.yaml
 curl -s http://phantom13:9310/stats.json    # frames_streamed must CLIMB
 ```
 
 `frames_streamed` climbing is the only proof worth having: a stale shm segment
-renders a perfectly plausible still frame. Once CI publishes a tag that
-contains `scripts/stream_queues.py`, drop the ConfigMap and the `command:`
-override from the manifest and pass `args: [stream, ...]` instead.
+renders a perfectly plausible still frame.
+
+Only one of `foundationstereo` and `foundationstereo-stream` can run at a time
+— both bind hostPort 9310. Swapping means deleting one before applying the
+other.
 
 | flag | default | meaning |
 |---|---|---|
@@ -65,7 +62,7 @@ A green CI build proves the in-graph selftest ran for that commit — but the
 tag you deploy is what matters. On the robot (k0s = containerd, no docker):
 
 ```bash
-IMG=foundationbot/foundationstereo:thor-<branch>-<yymmdd>.<n>.0
+IMG=$(awk '/^      image:/{print $2}' deployment/foundationstereo.yaml)
 k0s kubectl -n positronic run fs-selftest --rm -it --restart=Never \
   --image="$IMG" --overrides='{"spec":{"imagePullSecrets":[{"name":"dockerhub-creds"}],"runtimeClassName":"nvidia"}}' \
   -- selftest
@@ -81,14 +78,11 @@ k0s kubectl -n positronic run fs-selftest --rm -it --restart=Never \
 2. Confirm the cameras are live: `ls -la /dev/shm/video_meta_cam*` and check
    the mtimes tick. (Do NOT trust `detect-cameras.sh` — the producer pod
    holds the USB devices.)
-3. Check the `image:` line in `foundationstereo.yaml`, refresh the interim
-   code ConfigMap (the pinned tag predates the three-pane viewer — see the
-   manifest header; skip this once a newer tag is published), then apply:
+3. Check the `image:` line in `foundationstereo.yaml` is a tag you verified
+   on this node, then apply. Both pods run the image's own code as of
+   c212df2 — there is no ConfigMap to refresh any more, so a repo edit
+   reaches the robot only through a new CI tag:
    ```bash
-   k0s kubectl -n positronic create configmap fs-live-code \
-     --from-file=run_live_dma.py=scripts/run_live_dma.py \
-     --from-file=viewer.py=dma_live/viewer.py \
-     --dry-run=client -o yaml | k0s kubectl apply -f -
    k0s kubectl apply -f deployment/foundationstereo.yaml
    k0s kubectl -n positronic logs -f foundationstereo
    ```

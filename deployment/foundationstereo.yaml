@@ -19,17 +19,12 @@
 #      (the mk13 rig yaml currently enables it). Run only one publisher, or
 #      give this pod --queue /depth_image_fs.
 #
-# INTERIM CODE OVERRIDE (delete once CI publishes a tag newer than the three-
-# pane viewer): the pinned image predates `--show-right`, so run_live_dma.py
-# and dma_live/viewer.py arrive in a ConfigMap and are mounted OVER the image's
-# copies (subPath). The entrypoint dispatcher is untouched — `args: [live, ...]`
-# still starts the same path. Regenerate after ANY edit to those two files, or
-# the robot keeps running the old code:
-#
-#   k0s kubectl -n positronic create configmap fs-live-code \
-#     --from-file=run_live_dma.py=scripts/run_live_dma.py \
-#     --from-file=viewer.py=dma_live/viewer.py \
-#     --dry-run=client -o yaml | k0s kubectl apply -f -
+# The ConfigMap code override is GONE as of 2026-08-22 evening: the pinned tag
+# below is built from c212df2, which contains the three-pane viewer and
+# `--show-right`, so the image's own scripts/run_live_dma.py and
+# dma_live/viewer.py are what run. `fs-live-code` in ns positronic is now
+# unreferenced and can be deleted. Editing a repo file again means a new CI
+# tag — no more mounting code over the image.
 #
 # Viewer: http://phantom13:9310/  (MJPEG; /stats.json for counters).
 # Three panes, pipeline order: rectified left | rectified right | depth.
@@ -56,10 +51,13 @@ spec:
   runtimeClassName: nvidia
   containers:
     - name: foundationstereo
-      # CI-published and selftested ON THIS NODE (2026-08-22): publish-thor for
-      # 1d58549. The sha tag is byte-identical to the minted date tag, and it
-      # cannot drift under us the way a branch-date tag can be re-cut.
-      image: foundationbot/foundationstereo:thor-1d58549d99530d71a6dd471ecdc91433b24a21c8
+      # CI-published on c212df2 (2026-08-22 evening): base-*, build-*, publish-*
+      # all green, and the image is PULLED into phantom13's containerd
+      # (sha256:28edcebd…, only 2.1 MiB of new layers over the previous tag).
+      # NOT YET selftested on the node — run the fs-selftest from
+      # deployment/README.md before trusting it. The sha tag cannot drift under
+      # us the way a branch-date tag can be re-cut.
+      image: foundationbot/foundationstereo:thor-c212df24bec88963e6e3ac1840edbed8364616ab
       imagePullPolicy: IfNotPresent
       args:
         - live
@@ -99,15 +97,6 @@ spec:
         - { name: okvis-config, mountPath: /etc/okvis, readOnly: true }
         - { name: fs-models, mountPath: /fs-models, readOnly: true }
         - { name: output, mountPath: /output }
-        # Interim: the three-pane viewer, ahead of the pinned image (see header).
-        - name: live-code
-          mountPath: /home/FoundationStereo/scripts/run_live_dma.py
-          subPath: run_live_dma.py
-          readOnly: true
-        - name: live-code
-          mountPath: /home/FoundationStereo/dma_live/viewer.py
-          subPath: viewer.py
-          readOnly: true
       resources:
         requests: { cpu: "4", memory: "16Gi" }
         limits: { cpu: "4", memory: "16Gi" }
@@ -124,7 +113,3 @@ spec:
       hostPath: { path: /etc/phantomos/foundationstereo-models, type: DirectoryOrCreate }
     - name: output
       hostPath: { path: /data/foundationstereo, type: DirectoryOrCreate }
-    - name: live-code
-      configMap:
-        name: fs-live-code
-        defaultMode: 0444
