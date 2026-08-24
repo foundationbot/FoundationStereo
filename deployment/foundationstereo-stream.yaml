@@ -44,7 +44,7 @@ spec:
       # CI-published on 7d01c5a (2026-08-22 evening), pulled into phantom13's
       # containerd (sha256:0cd442be…). NOT yet selftested on the node — see
       # deployment/README.md.
-      image: CHANGEME  # see foundationstereo.yaml — no CI tag for this branch yet
+      image: foundationbot/foundationstereo:thor-07db2c2a2d51c9f3d132be97881ca21091413d12
       imagePullPolicy: IfNotPresent
       args:
         - stream

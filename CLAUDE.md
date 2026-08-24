@@ -66,8 +66,11 @@ so there is headroom, but do not shorten it.
 | base | branched from `fast/master` @ `a290ba0` (NVlabs/Fast-FoundationStereo), full upstream history preserved. **The `fast` remote was removed after the import** — re-add it to sync: `git remote add fast https://github.com/NVlabs/Fast-FoundationStereo.git` |
 | weights | **STAGED AND VERIFIED 2026-08-24.** Three runs in `/etc/phantomos/foundationstereo-models/` on phantom13, md5-matched against the workstation: `23-36-37` `cbc5568e2e69033369c2bc20a588570e` (71 098 210 B), `20-26-39` `36857c43b8efaf55beb0b145cb6bb3a9`, `20-30-48` `95a5ff372d600f8e8f36e8b733bb1a10`. Each has `model_best_bp2_serialize.pth` + `cfg.yaml`. Workstation copies live in the FoundationStereo checkout's gitignored `pretrained_models/fast-fs/`, extracted from `drive-download-20260824T191053Z-1-001.zip`. **62–71 MB each, against 3.30 GB for `23-51-11`** |
 | 4th checkpoint | the zip also carries **`15-44-51`** (not in upstream's readme table) and a tree of pre-exported ONNX at **320×736 and 576×960, iters 4 and 8** — neither resolution matches our 512×320, so TensorRT here needs its own export. `15-44-51` is NOT staged: see §3 |
-| CI | **never run on this branch.** No image, no tag. Both manifests pin `image: CHANGEME`. The 2026-08-24 benchmark did NOT need one — it ran the branch's `core/` from a hostPath mount inside the FoundationStereo image, which already has torch 2.12.0+cu130 and every dep this repo needs |
-| robot | untouched by this branch |
+| CI | **GREEN on `07db2c2`, 2026-08-24** — base-thor, base-amd64, build-*, hold-publish (approved), publish-thor, publish-amd64, merge-branch all success. Both manifests pin `foundationbot/foundationstereo:thor-07db2c2a2d51c9f3d132be97881ca21091413d12` |
+| selftest | **PASSED ON phantom13** for the pinned tag, 2026-08-24 — all seven checks, including `serialized-load path resolves`, the gate guarding the `foundation_stereo_ori` shim (§3) |
+| robot | **LIVE on phantom13 since 2026-08-24 14:09 PDT.** Pod `foundationstereo`, `1/1 Running`, publishing `/dev/shm/depth_image_fs` (1 311 424 B, head confirmed advancing). Median of 15 `/stats.json` samples: **8.58 Hz, infer 86.6 ms**, `valid_frac` 0.949, `med_m` 1.492 m, **0 sync rejects, 0 decode fails**. GPU 764 MiB at ~90%. First frame 7.6 s |
+| vs FoundationStereo | same rig, same 512×320: **2.03 → 8.58 Hz (4.2×)**, **462 → 86.6 ms (5.3×)**, 2622 → 764 MiB, 374.5 M → 17.65 M params. `valid_frac` 0.951 → 0.949 and `med_m` 1.502 → 1.492 m — but the two ran hours apart, so that is SUGGESTIVE, not a controlled comparison (§4.5) |
+| loop overhead | period (116.6 ms at 8.58 Hz) − infer (86.6 ms) = **~30 ms**, the same constant the FoundationStereo branch measured. It was 6% of the frame there; here it is **26%**, which changes the optimisation ordering — see §5 |
 | manifest | `--valid-iters=8`, `--max-disp=192`, port **9310**, queue **`/depth_image_fs`** — the SAME port and ring as the FoundationStereo pod, so only one of the two may run at a time (deliberate, per the 2026-08-24 decision) |
 
 ## 2. What actually differs from `feat/dma-live-depth`
@@ -172,3 +175,59 @@ two branches:
    `scripts/make_*_onnx.py`. The bundled ONNX exports are 320×736 / 576×960,
    so a 512×320 export is needed — and per the FoundationStereo branch's
    notes, H/W and iters are BAKED at export time.
+
+## 5. Going faster from 8.58 Hz — the ordering has CHANGED
+
+The FoundationStereo branch's ordering does not carry over. There, inference
+was 94% of the frame and the ~30 ms of loop overhead was noise. Here the model
+is 86.6 ms and that **same ~30 ms is 26% of the 116.6 ms period** — so it is
+now the second-largest block, and it sets a hard ceiling of **~33 Hz even if
+inference were free**.
+
+Camera rate is 15 Hz = **66.7 ms period**. With 30 ms of overhead that leaves
+**36.7 ms for inference**. The fastest checkpoint measured is 54.0 ms, so
+**checkpoint and iteration changes alone CANNOT reach camera rate** — the same
+shape of conclusion the FoundationStereo branch reached about `--valid-iters`,
+one level down.
+
+Measured on Thor at 512×320 (§0), plus end-to-end projections at +30 ms:
+
+| config | infer | projected period | projected Hz |
+|---|---|---|---|
+| 23-36-37 it=8 md=192 (**current**) | 86.6 (live) | 116.6 | **8.58** (measured) |
+| 23-36-37 it=4 md=192 | 69.2 | ~103 | ~9.7 |
+| 20-26-39 it=8 md=192 | 76.5 | ~110 | ~9.1 |
+| 20-30-48 it=8 md=192 | 64.4 | ~98 | ~10.2 |
+| 20-30-48 it=4 md=192 | 54.0 | ~88 | ~11.4 |
+
+In order of value:
+
+1. **Attack the ~30 ms overhead first — it is untouched and now material.**
+   Nobody has ever profiled it; the 30 ms is inferred from period − infer, not
+   measured per-stage. It contains NV12 decode, two `cv2.remap` rectifies, the
+   numpy disparity→mm conversion, the publish, and — probably the biggest part
+   — `render_depth_pane` building THREE 512×320 panes plus a JPEG encode at
+   q80, every frame. Cheapest experiment in the whole list: run with `--port 0`
+   (no viewer) or without `--show-left --show-right` and read the rate. If the
+   panes are most of it, the fix is to encode only when a client is actually
+   attached, which costs nothing in quality.
+2. **`--max-disp` below 192 — untested here, but the branch has the strongest
+   evidence of any knob.** 416 → 192 on the SAME checkpoint and iterations went
+   132.5 → 82.5 ms (−38%) and 763 → 423 MB. 192 px is a 7.9 cm minimum depth on
+   this rig; 128 → 11.8 cm, 96 → 15.8 cm. Keep it a multiple of 32. It is a
+   runtime flag, so this is a one-line experiment — but it is the knob most
+   likely to cost accuracy, so check `med_m`/`min_m`/`max_m` and not just rate.
+3. **Cheaper checkpoint / fewer iterations** — measured, free, bounded: the
+   table above tops out at ~11.4 Hz and gives up accuracy monotonically.
+4. **TensorRT** — the only lever that reaches camera rate. Upstream's own table
+   shows ~2.1–2.4× over PyTorch on a 3090 (49.4 → 23.4 ms; 29.3 → 14.0 ms). At
+   2.1× the current 86.6 ms becomes ~41 ms → ~13.9 Hz, and 20-30-48 it=4 would
+   clear 15 Hz outright. The branch already ships `cpp/` and
+   `scripts/make_*_onnx.py`, and the zip carries pre-exported ONNX — but at
+   **320×736 and 576×960 only**, neither of which is our 512×320, so it needs
+   its own export. Per the FoundationStereo branch's notes, H/W and iters are
+   BAKED at export, so each configuration needs its own engine, and engines are
+   device-specific (build on the robot GPU).
+
+Do 1 before 4: a TensorRT engine that drops inference to 41 ms still leaves a
+30 ms tax, and at that point the overhead would be 42% of the frame.

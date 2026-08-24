@@ -57,13 +57,17 @@ spec:
   runtimeClassName: nvidia
   containers:
     - name: foundationstereo
-      # CHANGEME — no CI tag exists for this branch yet. Push the branch, let
-      # base-thor/build-thor run, approve hold-publish, then pin the resulting
-      # foundationbot/foundationstereo:thor-<sha> here. A sha tag cannot drift
-      # under us the way a branch-date tag can be re-cut. Verify the tag you
-      # DEPLOY with the fs-selftest in deployment/README.md — a green build is
-      # not proof.
-      image: CHANGEME
+      # CI-published on 07db2c2 (2026-08-24), all eight contexts green, and
+      # SELFTESTED ON phantom13 — all seven checks including the
+      # serialized-load gate that guards foundation_stereo_ori. Ran live at
+      # 8.58 Hz / 86.6 ms. A sha tag cannot drift under us the way a
+      # branch-date tag can be re-cut.
+      #
+      # NOTE (the re-pin loop): committing this pin cuts a NEW CI tag whose own
+      # embedded copy of this file still points at THIS tag. That is expected —
+      # pin the tag carrying the CODE you want and let the embedded copy be
+      # stale. The chase never converges.
+      image: foundationbot/foundationstereo:thor-07db2c2a2d51c9f3d132be97881ca21091413d12
       imagePullPolicy: IfNotPresent
       args:
         - live
