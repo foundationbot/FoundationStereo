@@ -200,6 +200,42 @@ def _():
     assert (got[~valid] == 0).all(), "INVALID pixels must stay pure black"
 
 
+@check("GPU depth post-processing matches the CPU path (needs a GPU; skips in CI)")
+def _():
+    import torch
+
+    if not torch.cuda.is_available():
+        print("     .. SKIPPED: no GPU in this environment (expected in CI)")
+        return
+
+    from run_live_dma import GpuDepthPost, disparity_to_depth_mm
+    from dma_live import viewer as vmod
+
+    H, W = 32, 64
+    fx, base, zn, zf = 191.77, 0.0790, 0.1, 10.0
+    rng = np.random.default_rng(0)
+    disp = (rng.random((H, W)).astype(np.float32) * 40.0 + 2.0)
+    disp[0, :3] = 0.0          # exercise the disp<=0 rule
+    disp[1, :3] = 1e-6         # exercise z_far
+    d_t = torch.from_numpy(disp).cuda()
+
+    post = GpuDepthPost(torch, vmod, H, W, fx, base, zn, zf)
+    depth_gpu, rgb_gpu, span_gpu = post(d_t, 0.0)
+
+    depth_cpu = disparity_to_depth_mm(disp, fx, base, zn, zf)
+    assert np.array_equal(depth_gpu, depth_cpu), "GPU depth_mm differs from CPU"
+
+    span_cpu = vmod.depth_span_m(depth_cpu)
+    assert span_cpu is not None and span_gpu is not None
+    assert abs(span_gpu[0] - span_cpu[0]) < 2e-3 and abs(span_gpu[1] - span_cpu[1]) < 2e-3, \
+        f"span drift {span_gpu} vs {span_cpu}"
+
+    rgb_cpu = vmod.colourise_depth(depth_cpu, span_cpu)
+    err = np.abs(rgb_gpu.astype(np.int16) - rgb_cpu.astype(np.int16))
+    assert err.max() <= 1, f"GPU colourisation drifts {err.max()} LSB from CPU"
+    assert (rgb_gpu[depth_gpu == 0] == 0).all(), "INVALID must stay pure black on the GPU path"
+
+
 @check("torch is the CUDA build and the model code imports")
 def _():
     import torch

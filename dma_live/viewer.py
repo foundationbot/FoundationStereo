@@ -196,6 +196,8 @@ def render_depth_pane(
     right_rgb: np.ndarray | None = None,
     footer: str = "",
     fx: float | None = None,
+    depth_rgb: np.ndarray | None = None,
+    span: tuple[float, float] | None = None,
 ) -> np.ndarray:
     """Colorized depth, optionally preceded by the rectified eyes, BGR uint8.
 
@@ -210,10 +212,19 @@ def render_depth_pane(
     pixels above it, so the pane and its scale can never disagree.
     """
     valid = depth_mm != 0
-    span = (0.0, viz_max_m) if viz_max_m > 0 else depth_span_m(depth_mm)
-    # Colourise on the RGB side (shared with the tuner), flip once at the
-    # boundary: cv2.putText and cv2.imencode below both speak BGR.
-    rgb = colourise_depth(depth_mm, span if span is not None else (0.0, 1.0))
+    # `depth_rgb`/`span` let a CUDA caller hand in a pane it already
+    # colourised on the GPU (run_live_dma does; the model output is on the
+    # device anyway, so the ramp gather is free there and only the finished
+    # RGB comes back). This module stays torch-free on purpose: stream_queues
+    # runs with no CUDA and no torch, and vio_tuner shares this file.
+    if span is None:
+        span = (0.0, viz_max_m) if viz_max_m > 0 else depth_span_m(depth_mm)
+    if depth_rgb is not None:
+        rgb = depth_rgb
+    else:
+        # Colourise on the RGB side (shared with the tuner), flip once at the
+        # boundary: cv2.putText and cv2.imencode below both speak BGR.
+        rgb = colourise_depth(depth_mm, span if span is not None else (0.0, 1.0))
     pane = np.ascontiguousarray(rgb[:, :, ::-1])
 
     depth_w = pane.shape[1]
