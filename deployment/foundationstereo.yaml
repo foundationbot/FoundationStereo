@@ -1,0 +1,136 @@
+# =============================================================================
+# Fast-FoundationStereo live depth on a phantom robot (k0s / containerd).
+#
+#   k0s kubectl apply -f foundationstereo.yaml
+#
+# Same shape as OKVIS2-X's deployment/okvis2x.yaml: a bare Pod (restartPolicy
+# Never — nothing silently relaunches a GPU workload; restart = delete +
+# re-apply), hostNetwork + hostIPC with the host's /dev/shm bind-mounted so
+# the DMA queues are the host's segments verbatim, runtimeClassName nvidia
+# for the GPU, dockerhub-creds for the containerd image pull.
+#
+# BEFORE APPLYING (see deployment/README.md for the full checklist):
+#   1. Set .spec.containers[0].image to a tag CI actually published and you
+#      VERIFIED (a green build is not proof — check the selftest ran).
+#   2. Stage the checkpoint on the node. This branch wants a SERIALIZED
+#      module, not the FoundationStereo state_dict:
+#        /etc/phantomos/foundationstereo-models/23-36-37/model_best_bp2_serialize.pth
+#      Three checkpoints are supported — 23-36-37 (most accurate, the default
+#      below), 20-26-39 (middle), 20-30-48 (fastest). Swapping is a one-line
+#      --ckpt-dir change; stage whichever you want to compare.
+#   3. /depth_image has a SINGLE-WRITER contract. OKVIS publishes the same
+#      channel when it runs with OKVIS_PUBLISH_DEPTH / ui_publish_depth on
+#      (the mk13 rig yaml currently enables it). This pod therefore publishes to
+#      /depth_image_fs — see the --queue arg below.
+#
+# There is no ConfigMap code override on this branch and there should never
+# be one: the image's own scripts/run_live_dma.py and dma_live/viewer.py are
+# what run, so editing a repo file means cutting a new CI tag.
+#
+# This pod uses the SAME hostPort (9310) and the SAME output ring
+# (/depth_image_fs) as the FoundationStereo branch's pod, deliberately — so
+# only ONE of them can run at a time. Swapping models is delete-then-apply,
+# and whichever is running owns /dev/shm/depth_image_fs.
+#
+# Viewer: http://phantom13:9310/  (MJPEG; /stats.json for counters).
+# Three panes, pipeline order: rectified left | rectified right | depth.
+# =============================================================================
+apiVersion: v1
+kind: Pod
+metadata:
+  name: foundationstereo
+  namespace: positronic
+  labels:
+    app.kubernetes.io/name: foundationstereo
+    app.kubernetes.io/part-of: phantomos
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    foundation.bot/robot: "true"
+  tolerations:
+    - { operator: Exists, effect: NoSchedule }
+  hostNetwork: true
+  hostIPC: true
+  dnsPolicy: ClusterFirstWithHostNet
+  imagePullSecrets:
+    - name: dockerhub-creds
+  runtimeClassName: nvidia
+  containers:
+    - name: foundationstereo
+      # CHANGEME — no CI tag exists for this branch yet. Push the branch, let
+      # base-thor/build-thor run, approve hold-publish, then pin the resulting
+      # foundationbot/foundationstereo:thor-<sha> here. A sha tag cannot drift
+      # under us the way a branch-date tag can be re-cut. Verify the tag you
+      # DEPLOY with the fs-selftest in deployment/README.md — a green build is
+      # not proof.
+      image: CHANGEME
+      imagePullPolicy: IfNotPresent
+      args:
+        - live
+        - --calib=/etc/okvis/mk13_stereo.yaml
+        # Serialized module (torch.load returns the model itself), NOT a
+        # state_dict. 23-36-37 = most accurate of the family; swap to
+        # 20-26-39 or 20-30-48 to trade accuracy for latency.
+        - --ckpt-dir=/fs-models/23-36-37/model_best_bp2_serialize.pth
+        # Renamed off /depth_image on 2026-08-22: okvis2x runs with
+        # ui_publish_depth: true and owns that ring. One writer per ring — this
+        # keeps both depth images available at once. Readers that open
+        # /dev/shm/depth_image by name (vio_tuner's depth.py hardcodes it) will
+        # NOT see this one.
+        - --queue=/depth_image_fs
+        - --port=9310
+        # Upstream profiles this family at 8 and 4 iterations; 8 is their
+        # reference setting for the accuracy numbers in the model card.
+        - --valid-iters=8
+        # RUNTIME knob on this branch (set on the loaded module, no cfg.yaml
+        # edit). fx*baseline on the mk13 rig is ~15.15 px*m, so 192 px of
+        # disparity is a 7.9 cm minimum depth — well outside the lens housing,
+        # unlike the 416 px / 3.6 cm the FoundationStereo branch inherited.
+        - --max-disp=192
+        - --z-far=10.0
+        # Both rectified eyes beside the depth pane: the only cheap way to see
+        # WHY a region came out invalid (texture-less wall vs occlusion), and
+        # whether the same feature really lands on the same row in both eyes.
+        - --show-left
+        - --show-right
+      env:
+        - { name: OMP_NUM_THREADS, value: "4" }
+        - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+        - { name: NVIDIA_DRIVER_CAPABILITIES, value: all }
+      ports:
+        # Informational under hostNetwork, but the probes below need it named.
+        - { name: viewer, containerPort: 9310, hostPort: 9310 }
+      readinessProbe:
+        httpGet: { path: /healthz, port: 9310 }
+        initialDelaySeconds: 30 # model load + CUDA init
+        periodSeconds: 5
+      livenessProbe:
+        httpGet: { path: /healthz, port: 9310 }
+        initialDelaySeconds: 120
+        periodSeconds: 20
+      securityContext:
+        capabilities:
+          add:
+            - SYS_NICE # thread priorities
+            - IPC_LOCK # mlock for the POSIX /dev/shm queues it mmaps
+      volumeMounts:
+        - { name: shm, mountPath: /dev/shm }
+        - { name: okvis-config, mountPath: /etc/okvis, readOnly: true }
+        - { name: fs-models, mountPath: /fs-models, readOnly: true }
+        - { name: output, mountPath: /output }
+      resources:
+        requests: { cpu: "4", memory: "16Gi" }
+        limits: { cpu: "4", memory: "16Gi" }
+  volumes:
+    # The host's /dev/shm verbatim — the DMA video queues and the /depth_image
+    # ring live here, shared with dma-video, OKVIS and the supervisor.
+    - name: shm
+      hostPath: { path: /dev/shm, type: Directory }
+    # Per-robot calibration, staged by the okvis2x deployment's seed-config —
+    # the SAME file OKVIS loads, so the eyes/intrinsics cannot drift.
+    - name: okvis-config
+      hostPath: { path: /etc/phantomos/okvis, type: Directory }
+    - name: fs-models
+      hostPath: { path: /etc/phantomos/foundationstereo-models, type: DirectoryOrCreate }
+    - name: output
+      hostPath: { path: /data/foundationstereo, type: DirectoryOrCreate }

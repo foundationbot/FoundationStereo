@@ -1,0 +1,10 @@
+# Keep the app image to source + configs. Models are mounted at runtime
+# (/fs-models), never baked (multi-GB); teaser/ is readme media.
+.git/
+pretrained_models/
+output/
+teaser/
+**/__pycache__/
+*.pyc
+.circleci/
+deployment/

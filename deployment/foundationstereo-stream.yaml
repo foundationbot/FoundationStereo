@@ -1,0 +1,84 @@
+# =============================================================================
+# FoundationStereo CAMERA PASSTHROUGH on a phantom robot (k0s / containerd).
+#
+# What it is: the live node minus the model — DMA video queues in, MJPEG out on
+# :9310. No checkpoint, no CUDA, no /depth_image writer, so it is safe to run
+# next to OKVIS and it needs nothing staged under
+# /etc/phantomos/foundationstereo-models. Use it to see what the cameras see
+# (and, with --rectify, what the model WOULD see) before depth is deployable.
+#
+#   k0s kubectl apply -f foundationstereo-stream.yaml
+#   curl -s http://phantom13:9310/stats.json ; open http://phantom13:9310/
+#
+# The ConfigMap + `command:` override is GONE as of 2026-08-22 evening: the
+# pinned tag below is built from c212df2, which contains scripts/stream_queues.py
+# and the viewer's `title` / /stream.mjpg support, so the entrypoint dispatcher
+# runs the image's own copy via `args: [stream, ...]`. `fs-stream-code` in ns
+# positronic is now unreferenced and can be deleted.
+#
+# Restart = delete + re-apply (restartPolicy Never, same as the depth pod).
+# =============================================================================
+apiVersion: v1
+kind: Pod
+metadata:
+  name: foundationstereo-stream
+  namespace: positronic
+  labels:
+    app.kubernetes.io/name: foundationstereo-stream
+    app.kubernetes.io/part-of: phantomos
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    foundation.bot/robot: "true"
+  tolerations:
+    - { operator: Exists, effect: NoSchedule }
+  hostNetwork: true
+  hostIPC: true
+  dnsPolicy: ClusterFirstWithHostNet
+  imagePullSecrets:
+    - name: dockerhub-creds
+  # No runtimeClassName: this app never touches CUDA, so it neither needs the
+  # nvidia runtime nor competes with a GPU workload for it.
+  containers:
+    - name: stream
+      # CI-published on 7d01c5a (2026-08-22 evening), pulled into phantom13's
+      # containerd (sha256:0cd442be…). NOT yet selftested on the node — see
+      # deployment/README.md.
+      image: CHANGEME  # see foundationstereo.yaml — no CI tag for this branch yet
+      imagePullPolicy: IfNotPresent
+      args:
+        - stream
+        - --calib=/etc/okvis/mk13_stereo.yaml # supplies left=cam2 / right=cam1
+        - --port=9310
+        - --max-width=1280
+        - --max-fps=15
+        # - --rectify   # stream the rectified 512x320 pair the model consumes
+      env:
+        - { name: OMP_NUM_THREADS, value: "2" }
+        - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
+      ports:
+        # Informational under hostNetwork, but the probes below need it named.
+        - { name: viewer, containerPort: 9310, hostPort: 9310 }
+      readinessProbe:
+        httpGet: { path: /healthz, port: 9310 }
+        initialDelaySeconds: 5 # no model to load; python + cv2 import only
+        periodSeconds: 5
+      livenessProbe:
+        httpGet: { path: /healthz, port: 9310 }
+        initialDelaySeconds: 30
+        periodSeconds: 20
+      volumeMounts:
+        - { name: shm, mountPath: /dev/shm }
+        - { name: okvis-config, mountPath: /etc/okvis, readOnly: true }
+      resources:
+        requests: { cpu: "1", memory: "1Gi" }
+        limits: { cpu: "2", memory: "2Gi" }
+  volumes:
+    # The host's /dev/shm verbatim — the DMA video queues are the host's
+    # segments, read-only as far as this pod is concerned.
+    - name: shm
+      hostPath: { path: /dev/shm, type: Directory }
+    # The same per-robot rig yaml OKVIS loads, so the eyes and the
+    # rectification cannot drift from the VIO's.
+    - name: okvis-config
+      hostPath: { path: /etc/phantomos/okvis, type: Directory }

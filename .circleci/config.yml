@@ -1,0 +1,403 @@
+# =============================================================================
+# FoundationStereo CI — same mechanism as OKVIS2-X's .circleci/config.yml:
+#
+#   build-base  : resolves the dma-common pin from docker/base.Dockerfile
+#                 (single source of truth), content-keys the base image
+#                 (Dockerfile text + input registry digests + build args),
+#                 rebuilds only when the key changes, and hands the exact
+#                 content tag to build-image through the workspace.
+#   build-image : builds the app on that pinned base; the `test` target runs
+#                 the in-image selftest INSIDE the build graph (wire round
+#                 trip, rectification, imports) so a green build means a
+#                 working artifact; pushes bkimg-<arch>-<sha>.
+#   publish     : server-side promote bkimg-<arch>-<sha> -> <arch>-<sha>.
+#   merge       : mints the date tag (<branch>-<yymmdd>.<n>.0, or
+#                 <yymmdd>.<n>.0 on main) and the multi-arch manifest.
+#
+# Divergence from OKVIS, on purpose: an unresolvable dma-common pin FAILS the
+# build instead of falling back to main-latest. main-latest predates the
+# /depth_image wire type, so the fallback could only ever produce an image
+# whose selftest fails later with a less legible error — and OKVIS's fallback
+# already shipped one silently-wrong image (260819.1.0).
+#
+# Required project env vars: DOCKER_USER, DOCKER_PASS.
+# =============================================================================
+version: 2.1
+
+jobs:
+  build-base:
+    parameters:
+      arch_tag:
+        type: string # thor | amd64
+      resource_class:
+        type: string
+      platform:
+        type: string # linux/arm64 | linux/amd64
+    machine:
+      image: ubuntu-2404:current
+      docker_layer_caching: false
+    resource_class: << parameters.resource_class >>
+    steps:
+      - checkout
+      - run:
+          name: Build or re-point the base image (content-keyed)
+          no_output_timeout: 45m
+          command: |
+            set -euo pipefail
+            echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
+
+            REPO=foundationbot/foundationstereo-base
+            ARCH="<< parameters.arch_tag >>"
+
+            # --- dma-common pin: read it from base.Dockerfile, suffix per arch
+            if [ "${ARCH}" = "thor" ]; then DC_SUFFIX="-aarch64"; else DC_SUFFIX=""; fi
+            DC_PINNED=$(grep -E '^ARG DMA_COMMON_TAG=' docker/base.Dockerfile | head -1 | cut -d= -f2-)
+            if [ -z "${DC_PINNED}" ]; then
+              echo "ERROR: no 'ARG DMA_COMMON_TAG=' found in docker/base.Dockerfile" >&2
+              exit 1
+            fi
+            DMA_COMMON_TAG="${DC_PINNED}${DC_SUFFIX}"
+
+            # Resolvable or dead. NO fallback: main-latest predates the
+            # /depth_image wire type this repo exists to publish.
+            DC_OK=0
+            for attempt in 1 2 3; do
+              if docker manifest inspect foundationbot/dma-common:${DMA_COMMON_TAG} >/dev/null 2>&1; then
+                DC_OK=1
+                break
+              fi
+              echo "==> dma-common tag ${DMA_COMMON_TAG} not resolvable (attempt ${attempt}/3); retrying in 10 s"
+              sleep 10
+            done
+            if [ "${DC_OK}" != "1" ]; then
+              echo "ERROR: pinned dma-common tag ${DMA_COMMON_TAG} is not resolvable." >&2
+              echo "Fix the pin in docker/base.Dockerfile or publish the tag — no silent fallback." >&2
+              exit 1
+            fi
+
+            # --- digests read BY SHAPE (buildx imagetools ignores --format on
+            # these runners and prints the human block).
+            img_digest() {
+              local ref="$1" out clean
+              out=$(docker buildx imagetools inspect "${ref}" 2>/dev/null) || true
+              clean=$(printf '%s\n' "${out}" \
+                        | grep -oEm1 'sha256:[0-9a-f]{64}' \
+                        | sed 's/^sha256://' | cut -c1-12 || true)
+              if [[ ! "${clean}" =~ ^[0-9a-f]{12}$ ]]; then
+                echo "ERROR: could not extract a digest for ${ref}" >&2
+                return 1
+              fi
+              printf '%s' "${clean}"
+            }
+
+            CUDA_BASE=$(grep -E '^ARG BASE_IMAGE=' docker/base.Dockerfile | head -1 | cut -d= -f2-)
+            DMA_DIGEST=$(img_digest "foundationbot/dma-common:${DMA_COMMON_TAG}") || exit 1
+            CUDA_DIGEST=$(img_digest "${CUDA_BASE}") || exit 1
+
+            BUILD_ARGS="DMA_COMMON_TAG=${DMA_COMMON_TAG}"
+            KEY=$(printf '%s|%s|%s|%s' \
+                    "$(sha256sum docker/base.Dockerfile | cut -d' ' -f1)" \
+                    "${DMA_DIGEST}" "${CUDA_DIGEST}" "${BUILD_ARGS}" \
+                  | sha256sum | cut -c1-20)
+            CONTENT_TAG="${REPO}:${ARCH}-k${KEY}"
+            ALIAS="${REPO}:${ARCH}"
+            echo "==> base content key: ${ARCH}-k${KEY} (dma=${DMA_DIGEST} cuda=${CUDA_DIGEST})"
+
+            if [[ ! "${CONTENT_TAG}" =~ ^foundationbot/foundationstereo-base:[A-Za-z0-9._-]+$ ]]; then
+              echo "ERROR: computed content tag looks wrong: '${CONTENT_TAG}'" >&2
+              exit 1
+            fi
+
+            # --- buildkit builder: pin + pre-pull + bootstrap, all retried.
+            # buildx otherwise pulls moby/buildkit mid-build on first use and
+            # a Hub token blip kills the job (the OKVIS 4a4ae7e lesson).
+            BK_IMAGE=moby/buildkit:buildx-stable-1
+            BK_OK=0
+            for attempt in 1 2 3; do
+              if docker pull "${BK_IMAGE}"; then BK_OK=1; break; fi
+              echo "==> ${BK_IMAGE} pull failed (attempt ${attempt}/3); retrying in 10 s"
+              sleep 10
+            done
+            [ "${BK_OK}" = "1" ] || echo "==> WARNING: could not pre-pull ${BK_IMAGE}; letting buildx try on its own"
+            docker buildx create --use --name fsbase --driver docker-container \
+                     --driver-opt image="${BK_IMAGE}" 2>/dev/null \
+              || docker buildx use fsbase
+            BOOT_OK=0
+            for attempt in 1 2 3; do
+              if docker buildx inspect --bootstrap fsbase >/dev/null; then BOOT_OK=1; break; fi
+              echo "==> buildkit bootstrap failed (attempt ${attempt}/3); retrying in 10 s"
+              sleep 10
+            done
+            if [ "${BOOT_OK}" != "1" ]; then
+              echo "ERROR: buildkit (fsbase) would not boot after 3 attempts." >&2
+              exit 1
+            fi
+
+            if docker buildx imagetools inspect "${CONTENT_TAG}" >/dev/null 2>&1; then
+              echo "==> base unchanged (${CONTENT_TAG} exists): re-point ${ALIAS}"
+              docker buildx imagetools create -t "${ALIAS}" "${CONTENT_TAG}"
+            else
+              echo "==> base changed (${CONTENT_TAG} missing): build + push"
+              docker buildx build -f docker/base.Dockerfile \
+                --platform << parameters.platform >> \
+                --build-arg DMA_COMMON_TAG=${DMA_COMMON_TAG} \
+                -t "${CONTENT_TAG}" -t "${ALIAS}" \
+                --push \
+                .
+            fi
+            docker buildx imagetools inspect "${CONTENT_TAG}"
+
+            mkdir -p /tmp/fs-base-tag
+            {
+              echo "BASE_CONTENT_TAG=${CONTENT_TAG}"
+              echo "BASE_DMA_COMMON_TAG=${DMA_COMMON_TAG}"
+              echo "BASE_DMA_DIGEST=${DMA_DIGEST}"
+              echo "BASE_CUDA_DIGEST=${CUDA_DIGEST}"
+            } > "/tmp/fs-base-tag/<< parameters.arch_tag >>.env"
+      - persist_to_workspace:
+          root: /tmp/fs-base-tag
+          paths:
+            - "<< parameters.arch_tag >>.env"
+
+  build-image:
+    parameters:
+      arch_tag:
+        type: string
+      resource_class:
+        type: string
+      platform:
+        type: string
+    machine:
+      image: ubuntu-2404:current
+      docker_layer_caching: false
+    resource_class: << parameters.resource_class >>
+    steps:
+      - checkout
+      - attach_workspace:
+          at: /tmp/fs-base-tag
+      - run:
+          name: Build, selftest in-graph, push bkimg-<arch>-<sha>
+          no_output_timeout: 45m
+          command: |
+            set -euo pipefail
+            echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
+
+            REPO=foundationbot/foundationstereo
+            ARCH="<< parameters.arch_tag >>"
+
+            # --- resolve the base pinned by build-base. PARSED, never
+            # sourced (a stray token in a sourced env file once executed).
+            BASE_ENV="/tmp/fs-base-tag/${ARCH}.env"
+            if [ ! -f "${BASE_ENV}" ]; then
+              echo "ERROR: ${BASE_ENV} missing — did build-base run for ${ARCH}?" >&2
+              exit 1
+            fi
+            env_val() { grep -m1 "^$1=" "${BASE_ENV}" 2>/dev/null | cut -d= -f2- || true; }
+            BASE_CONTENT_TAG=$(env_val BASE_CONTENT_TAG)
+            if [[ ! "${BASE_CONTENT_TAG}" =~ ^foundationbot/foundationstereo-base:[A-Za-z0-9._-]+$ ]]; then
+              echo "ERROR: BASE_CONTENT_TAG failed validation: '${BASE_CONTENT_TAG}'" >&2
+              exit 1
+            fi
+            BASE_IMAGE="${BASE_CONTENT_TAG}"
+            echo "==> building on ${BASE_IMAGE}"
+
+            BASE_OK=0
+            for attempt in 1 2 3; do
+              if docker buildx imagetools inspect "${BASE_IMAGE}" >/dev/null 2>&1; then
+                BASE_OK=1; break
+              fi
+              echo "==> base ${BASE_IMAGE} not resolvable (attempt ${attempt}/3); retrying in 10 s"
+              sleep 10
+            done
+            [ "${BASE_OK}" = "1" ] || { echo "ERROR: base image unreachable" >&2; exit 1; }
+
+            # --- buildkit builder (see build-base for why this dance exists)
+            BK_IMAGE=moby/buildkit:buildx-stable-1
+            for attempt in 1 2 3; do
+              docker pull "${BK_IMAGE}" && break
+              echo "==> ${BK_IMAGE} pull failed (attempt ${attempt}/3); retrying in 10 s"
+              sleep 10
+            done
+            docker buildx create --use --name fsbuilder --driver docker-container \
+                     --driver-opt image="${BK_IMAGE}" 2>/dev/null \
+              || docker buildx use fsbuilder
+            BOOT_OK=0
+            for attempt in 1 2 3; do
+              if docker buildx inspect --bootstrap fsbuilder >/dev/null; then BOOT_OK=1; break; fi
+              echo "==> buildkit bootstrap failed (attempt ${attempt}/3); retrying in 10 s"
+              sleep 10
+            done
+            [ "${BOOT_OK}" = "1" ] || { echo "ERROR: buildkit would not boot" >&2; exit 1; }
+
+            # --- wire assert, in-graph: prove the BASE really carries the
+            # depth wire surface before spending time on the app layers.
+            # (No -t/--load/--push: the RUN executing is the whole point.)
+            mkdir -p /tmp/fs-assert
+            cat > /tmp/fs-assert/Dockerfile \<<EOF
+            FROM ${BASE_IMAGE}
+            ARG CACHEBUST
+            RUN echo "cachebust \${CACHEBUST}" \
+             && test -f /usr/local/include/dma_common/depth_image_ipc_types.h \
+             && test "\$(ls -1 /usr/local/include/dma_common | wc -l)" -ge 23 \
+             && python3 -c "import dma_ipc; assert hasattr(dma_ipc, 'DepthImageQueue'); print('wire surface OK')"
+            EOF
+            docker buildx build -f /tmp/fs-assert/Dockerfile --progress plain \
+              --platform << parameters.platform >> \
+              --build-arg CACHEBUST="${CIRCLE_BUILD_NUM}" \
+              /tmp/fs-assert
+
+            # --- test target: the image selftest runs inside the graph.
+            docker buildx build -f docker/Dockerfile \
+              --platform << parameters.platform >> \
+              --build-arg BASE_IMAGE="${BASE_IMAGE}" \
+              --build-arg CACHEBUST="${CIRCLE_BUILD_NUM}" \
+              --cache-from "type=registry,ref=${REPO}:bkcache-${ARCH}" \
+              --cache-to "type=registry,ref=${REPO}:bkcache-${ARCH},mode=max,image-manifest=true,oci-mediatypes=true" \
+              --target test \
+              .
+
+            # --- app target: push the arch image keyed by commit.
+            docker buildx build -f docker/Dockerfile \
+              --platform << parameters.platform >> \
+              --build-arg BASE_IMAGE="${BASE_IMAGE}" \
+              --cache-from "type=registry,ref=${REPO}:bkcache-${ARCH}" \
+              --target app \
+              -t "${REPO}:bkimg-${ARCH}-${CIRCLE_SHA1}" \
+              --push \
+              .
+
+  publish-image:
+    parameters:
+      arch_tag:
+        type: string
+    docker:
+      - image: cimg/base:current
+    resource_class: small
+    steps:
+      - setup_remote_docker
+      - run:
+          name: Promote bkimg-<arch>-<sha> -> <arch>-<sha>
+          command: |
+            set -euo pipefail
+            echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
+            REPO=foundationbot/foundationstereo
+            ARCH="<< parameters.arch_tag >>"
+            docker buildx imagetools create \
+              -t "${REPO}:${ARCH}-${CIRCLE_SHA1}" \
+              "${REPO}:bkimg-${ARCH}-${CIRCLE_SHA1}"
+
+  merge-manifest:
+    docker:
+      - image: cimg/base:current
+    resource_class: small
+    steps:
+      - setup_remote_docker
+      - run:
+          name: Mint the date tag + multi-arch manifest
+          command: |
+            set -euo pipefail
+            echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
+            REPO=foundationbot/foundationstereo
+            SHA="${CIRCLE_SHA1}"
+
+            if [ -n "${CIRCLE_TAG:-}" ]; then
+              SUFFIXES=("${CIRCLE_TAG}")
+            else
+              if [ "${CIRCLE_BRANCH:-}" = "main" ] || [ "${CIRCLE_BRANCH:-}" = "master" ]; then
+                BASE="$(date +%y%m%d)"
+              else
+                BRANCH_TAG=$(echo "${CIRCLE_BRANCH:-detached}" | tr '/' '-')
+                BASE="${BRANCH_TAG}-$(date +%y%m%d)"
+              fi
+              # Next free per-day index, via the registry API (the Hub web
+              # login endpoint 401s on a PAT; auth.docker.io works).
+              TOKEN=$(curl -fsSL -u "${DOCKER_USER}:${DOCKER_PASS}" \
+                "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${REPO}:pull" \
+                | jq -r .token)
+              if [ -z "${TOKEN}" ] || [ "${TOKEN}" = "null" ]; then
+                echo "ERROR: could not obtain a registry pull token to compute the next tag index" >&2
+                exit 1
+              fi
+              MAX=-1
+              URL="https://registry-1.docker.io/v2/${REPO}/tags/list?n=100"
+              while [ -n "${URL}" ]; do
+                BODY=$(curl -fsSL -D /tmp/tags_hdr -H "Authorization: Bearer ${TOKEN}" "${URL}" || echo '{}')
+                CUR=$(echo "${BODY}" | jq -r --arg b "${BASE}" \
+                  '(.tags // [])[] | select(test("^" + $b + "\\.[0-9]+\\.0$"))
+                   | capture("\\.(?<n>[0-9]+)\\.0$") | .n' | sort -n | tail -1)
+                if [ -n "${CUR}" ] && [ "${CUR}" -gt "${MAX}" ]; then MAX=${CUR}; fi
+                NEXT=$(sed -n 's/.*<\([^>]*\)>;[[:space:]]*rel="next".*/\1/p' /tmp/tags_hdr | tr -d '\r')
+                if [ -n "${NEXT}" ]; then URL="https://registry-1.docker.io${NEXT}"; else URL=""; fi
+              done
+              SUFFIXES=("${BASE}.$((MAX + 1)).0")
+            fi
+
+            for SUF in "${SUFFIXES[@]}"; do
+              echo "==> publishing ${REPO}:{thor-,amd64-,}${SUF}"
+              docker buildx imagetools create -t "${REPO}:thor-${SUF}"  "${REPO}:thor-${SHA}"
+              docker buildx imagetools create -t "${REPO}:amd64-${SUF}" "${REPO}:amd64-${SHA}"
+              docker buildx imagetools create -t "${REPO}:${SUF}" \
+                "${REPO}:thor-${SHA}" "${REPO}:amd64-${SHA}"
+            done
+
+workflows:
+  build-publish:
+    jobs:
+      - build-base:
+          name: base-thor
+          arch_tag: thor
+          resource_class: arm.xlarge
+          platform: linux/arm64
+      - build-base:
+          name: base-amd64
+          arch_tag: amd64
+          resource_class: xlarge
+          platform: linux/amd64
+      - build-image:
+          name: build-thor
+          arch_tag: thor
+          resource_class: arm.xlarge
+          platform: linux/arm64
+          requires: [base-thor]
+      - build-image:
+          name: build-amd64
+          arch_tag: amd64
+          resource_class: xlarge
+          platform: linux/amd64
+          requires: [base-amd64]
+
+      # main/master: continuous publish
+      - publish-image:
+          name: publish-thor-main
+          arch_tag: thor
+          requires: [build-thor]
+          filters: { branches: { only: [main, master] } }
+      - publish-image:
+          name: publish-amd64-main
+          arch_tag: amd64
+          requires: [build-amd64]
+          filters: { branches: { only: [main, master] } }
+      - merge-manifest:
+          name: merge-main
+          requires: [publish-thor-main, publish-amd64-main]
+          filters: { branches: { only: [main, master] } }
+
+      # feature branches: publish behind an approval gate
+      - hold-publish:
+          type: approval
+          requires: [build-thor, build-amd64]
+          filters: { branches: { ignore: [main, master] } }
+      - publish-image:
+          name: publish-thor
+          arch_tag: thor
+          requires: [hold-publish]
+          filters: { branches: { ignore: [main, master] } }
+      - publish-image:
+          name: publish-amd64
+          arch_tag: amd64
+          requires: [hold-publish]
+          filters: { branches: { ignore: [main, master] } }
+      - merge-manifest:
+          name: merge-branch
+          requires: [publish-thor, publish-amd64]
+          filters: { branches: { ignore: [main, master] } }
