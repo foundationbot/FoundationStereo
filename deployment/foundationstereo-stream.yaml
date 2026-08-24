@@ -44,7 +44,7 @@ spec:
       # CI-published on 7d01c5a (2026-08-22 evening), pulled into phantom13's
       # containerd (sha256:0cd442be…). NOT yet selftested on the node — see
       # deployment/README.md.
-      image: foundationbot/foundationstereo:thor-07db2c2a2d51c9f3d132be97881ca21091413d12
+      image: foundationbot/foundationstereo:thor-530ad3da45ea45759b8d16e789d17dacfabb9473
       imagePullPolicy: IfNotPresent
       args:
         - stream

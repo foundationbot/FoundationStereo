@@ -66,11 +66,12 @@ so there is headroom, but do not shorten it.
 | base | branched from `fast/master` @ `a290ba0` (NVlabs/Fast-FoundationStereo), full upstream history preserved. **The `fast` remote was removed after the import** — re-add it to sync: `git remote add fast https://github.com/NVlabs/Fast-FoundationStereo.git` |
 | weights | **STAGED AND VERIFIED 2026-08-24.** Three runs in `/etc/phantomos/foundationstereo-models/` on phantom13, md5-matched against the workstation: `23-36-37` `cbc5568e2e69033369c2bc20a588570e` (71 098 210 B), `20-26-39` `36857c43b8efaf55beb0b145cb6bb3a9`, `20-30-48` `95a5ff372d600f8e8f36e8b733bb1a10`. Each has `model_best_bp2_serialize.pth` + `cfg.yaml`. Workstation copies live in the FoundationStereo checkout's gitignored `pretrained_models/fast-fs/`, extracted from `drive-download-20260824T191053Z-1-001.zip`. **62–71 MB each, against 3.30 GB for `23-51-11`** |
 | 4th checkpoint | the zip also carries **`15-44-51`** (not in upstream's readme table) and a tree of pre-exported ONNX at **320×736 and 576×960, iters 4 and 8** — neither resolution matches our 512×320, so TensorRT here needs its own export. `15-44-51` is NOT staged: see §3 |
-| CI | **GREEN on `07db2c2`, 2026-08-24** — base-thor, base-amd64, build-*, hold-publish (approved), publish-thor, publish-amd64, merge-branch all success. Both manifests pin `foundationbot/foundationstereo:thor-07db2c2a2d51c9f3d132be97881ca21091413d12` |
-| selftest | **PASSED ON phantom13** for the pinned tag, 2026-08-24 — all seven checks, including `serialized-load path resolves`, the gate guarding the `foundation_stereo_ori` shim (§3) |
+| CI | superseded — see the row below. Historic: **GREEN on `07db2c2`, 2026-08-24** — base-thor, base-amd64, build-*, hold-publish (approved), publish-thor, publish-amd64, merge-branch all success. Both manifests pin `foundationbot/foundationstereo:thor-07db2c2a2d51c9f3d132be97881ca21091413d12` |
+| selftest | **PASSED ON phantom13** for `thor-07db2c2`, 2026-08-24 — all seven checks, including `serialized-load path resolves`, the gate guarding the `foundation_stereo_ori` shim (§3) |
+| **pinned tag** | **`thor-530ad3da45ea45759b8d16e789d17dacfabb9473`** — CI green on all eight contexts. Carries the LUT (§6), the GPU post-processing (§6) and TensorRT+ONNX in the base (§7). Both manifests pin it; default is `23-36-37`, `--valid-iters=12`, `--max-disp=192` |
 | robot | **LIVE on phantom13 since 2026-08-24 14:09 PDT.** Pod `foundationstereo`, `1/1 Running`, publishing `/dev/shm/depth_image_fs` (1 311 424 B, head confirmed advancing). Median of 15 `/stats.json` samples: **8.58 Hz, infer 86.6 ms**, `valid_frac` 0.949, `med_m` 1.492 m, **0 sync rejects, 0 decode fails**. GPU 764 MiB at ~90%. First frame 7.6 s |
 | vs FoundationStereo | same rig, same 512×320: **2.03 → 8.58 Hz (4.2×)**, **462 → 86.6 ms (5.3×)**, 2622 → 764 MiB, 374.5 M → 17.65 M params. `valid_frac` 0.951 → 0.949 and `med_m` 1.502 → 1.492 m — but the two ran hours apart, so that is SUGGESTIVE, not a controlled comparison (§4.5) |
-| loop overhead | period (116.6 ms at 8.58 Hz) − infer (86.6 ms) = **~30 ms**, the same constant the FoundationStereo branch measured. It was 6% of the frame there; here it is **26%**, which changes the optimisation ordering — see §5 |
+| loop overhead | **30 ms → 12.3 ms**, measured per stage and then halved twice (§6). It was 6% of the frame on the FoundationStereo branch and 26% here, which is why it was worth attacking at all |
 | manifest | `--valid-iters=8`, `--max-disp=192`, port **9310**, queue **`/depth_image_fs`** — the SAME port and ring as the FoundationStereo pod, so only one of the two may run at a time (deliberate, per the 2026-08-24 decision) |
 
 ## 2. What actually differs from `feat/dma-live-depth`
@@ -133,6 +134,28 @@ two branches:
   are structurally identical to the original FoundationStereo ones it was
   pickled from. Untested, not staged on the robot, absent from the readme
   table. If you try it, verify the OUTPUT, not just that it loads.
+- **A killed image pull can CORRUPT the ingest, and the retry never
+  recovers.** Two writers on one ingest ref (a direct `ctr images pull` and
+  the kubelet's pull, or two pods pulling the same image) produced a layer
+  that downloaded to its full size but hashed wrong:
+  `failed commit on ref "layer-sha256:ea7d07…": unexpected commit digest
+  sha256:d1b7dabf…`. The kubelet then retried into the same poisoned ingest
+  ~21 times. `ctr content prune` only handles references, so the fix is to
+  delete the pod and `rm -rf` the ingest dirs under
+  `/var/lib/k0s/containerd/io.containerd.content.v1.content/ingest/` (match
+  them by their `ref` file), then re-apply. **Diagnose a slow pull by reading
+  the pod's Failed event, not by assuming bandwidth.**
+- **`kubectl run --rm -i` has a ~60 s attach timeout.** When it expires,
+  `--rm` DELETES the pod — mid-pull if that is what it was doing. For anything
+  that must survive (a multi-GB pull), create the pod detached: no `--rm`, no
+  `-i`, then poll. This cost two aborted pulls and caused the corruption above.
+- **phantom13 is on WiFi and all four `mgbe*` ethernet ports are DOWN.**
+  Measured sustained egress **0.93 MB/s** on "Foundation Main1" (−67 dBm) and
+  **0.31 MB/s** on "Foundation Main" (−86 dBm) — versus ~23 MB/s wired, which
+  is what the ~5 min pull in the FoundationStereo branch's notes assumed. A
+  5.75 GB pull is ~103 min on WiFi and ~4 min wired. Check
+  `ip route get 1.1.1.1` before planning any pull. The robot also changes LAN
+  subnet between the two SSIDs; the tailnet name is stable.
 - The root class is **`FastFoundationStereo`**, not `FoundationStereo` —
   `core/foundation_stereo.py` defines both, and the serialized models are the
   Fast one.
@@ -231,3 +254,107 @@ In order of value:
 
 Do 1 before 4: a TensorRT engine that drops inference to 41 ms still leaves a
 30 ms tax, and at that point the overhead would be 42% of the frame.
+
+
+## 6. The non-inference loop, measured and then halved (2026-08-24)
+
+The FoundationStereo branch never profiled its ~30 ms of loop overhead — it was
+6% of a 462 ms frame. Here it was 26%, so it was worth taking apart. Measured
+per stage on an idle machine, 512×320:
+
+| stage | ms | note |
+|---|---|---|
+| `render_depth_pane` | **21.8** | of which `colourise_depth` **16.7**, percentile span 4.3 |
+| `cv2.imencode` jpg q80 | 2.9 | runs EVERY frame, watched or not |
+| `rectify` (2× `cv2.remap`) | 2.1 | |
+| `publish` (shm write) | 1.6 | |
+| `get_frame` + `decode_to_rgb`, both eyes | **1.4** | |
+| `disparity_to_depth_mm` | 0.6 | |
+
+Two fixes, each measured live on phantom13 (medians of 15 `/stats.json`):
+
+1. **Ramp LUT** — `_ramp` ran `np.interp` over 163 840 px × 3 channels every
+   frame. Evaluated once at import into a 1024-entry table and gathered:
+   16.7 → 2.4 ms. **8.58 → 9.62 Hz.**
+2. **GPU post-processing** (`GpuDepthPost` in `run_live_dma.py`) — the model
+   output is already on the device, so the mm conversion, the percentile span
+   and the ramp gather all run there and only two finished buffers come back.
+   **Overhead 26.2 → 13.7 ms, 8.36 → 9.58 Hz** at `--valid-iters=10`.
+
+Both are display-identical, and that was PROVEN on a real frame, not assumed —
+exact `_ramp` vs CPU-LUT vs GPU-LUT rendered from one live depth frame:
+max 1 LSB against the original, **0 LSB between CPU-LUT and GPU-LUT**, zero
+pixels differing by more than 1, and identical luminance-edge percentiles
+(p99 11.00, p99.9 80.33, max 161) across all three. **The LUT cannot soften an
+edge** — a claim worth keeping, because it was raised and tested twice.
+
+`dma_live/viewer.py` stays torch-free on purpose (`stream_queues` has no CUDA;
+vio_tuner shares the file), so the GPU pane is INJECTED through optional
+`render_depth_pane(depth_rgb=, span=)` arguments.
+
+**What is left in the 12.3 ms**: imencode ~2.9, rectify ~2.1, publish ~1.6,
+decode 1.4, plus the CPU-side legend stats. The next structural win is NOT
+another micro-optimisation — the loop is strictly serial, so period = infer +
+overhead. Double-buffering so the CPU renders frame N−1 while the GPU infers
+frame N would make it `max(infer, overhead)`: at `--valid-iters=12` that is
+99.4 vs 12.3 ms, i.e. **8.95 → ~10.1 Hz for free**.
+
+### The encoded-stream idea, and why it was dropped
+
+dma-video's producer publishes **`RAW_NV12` at 1280×800, 46.0 MB/s** — already
+decoded; there is no encoded shm queue, and `mediamtx`/`rtsp-streamer` are
+CONSUMERS of the same queues that encode outward for viewers. Our "decode" is
+one `cv2.cvtColor(NV12→RGB)` costing **1.43 ms per pair, ~5% of the overhead**.
+Reading the RTSP stream instead would replace that with an H.264 decode plus
+network receive, to recover data we already have. Not done, deliberately.
+
+## 7. Checkpoint and iteration behaviour, measured on ONE static scene
+
+All at `--max-disp=192` on the same static scene, temporal median over 15
+frames per config — necessary because per-pixel frame-to-frame noise is
+6–20 mm and swamps a single-frame comparison.
+
+**Checkpoints at `--valid-iters=10`:**
+
+| ckpt | rate | infer | valid_frac | temporal noise p50 | edge p99 | >5 cm steps |
+|---|---|---|---|---|---|---|
+| `23-36-37` | 9.52 Hz | 93.5 ms | 0.9602 | 8.8 mm | **34.0 mm** | 0.72% |
+| `20-26-39` | 10.74 Hz | 80.4 ms | 0.9541 | 6.7 mm | 29.0 mm | 0.68% |
+| `20-30-48` | 12.18 Hz | 68.7 ms | 0.9580 | 6.0 mm | 25.0 mm | 0.67% |
+
+**Sharpness tracks accuracy exactly.** Rendered with a shared span, the stair
+treads are distinct bands under `23-36-37` and largely smoothed away under
+`20-30-48`. `23-36-37` → `20-30-48` buys +28% rate for −26% edge contrast.
+Note `23-36-37` is also the NOISIEST temporally — the flip side of resolving
+more detail. **The manifest default is the sharpest of the three; swapping
+checkpoints can only soften edges.**
+
+**Iterations** (`23-36-37`, cost is linear at ≈3.5 ms/iteration):
+
+| iters | rate | infer |
+|---|---|---|
+| 8 | 10.02 Hz | 86.4 ms |
+| **12 (default)** | **8.95 Hz** | **99.4 ms** |
+| 16 | 6.88 Hz | 114.9 ms |
+| 32 | 5.10 Hz | 169.8 ms |
+
+Single-frame edge p99 rose 26 → 32 → 40 mm across 8 → 16 → 32, so more
+iterations do sharpen, modestly. Those numbers predate the temporal-median
+method and are noisier than the table above — do not mix the two.
+
+## 8. TensorRT: in the image, not yet used
+
+`docker/base.Dockerfile` now installs `tensorrt-cu13` (pinned 11.2.1.2) and
+`onnx` from NVIDIA's index — PyPI carries only redirect stubs. The runtime is
+in the IMAGE because phantom13 has no TensorRT, no `trtexec` and no python
+tensorrt, and host packages are out of bounds. The pip wheels omit `trtexec`,
+which is fine: upstream's `scripts/build_plugin_trt.py` drives the Python API.
+
+**Nothing has been exported or built yet.** The bundled ONNX in the weights zip
+is 320×736 and 576×960 only — neither is our 512×320 — so it needs its own
+export, and H/W and iters BAKE IN at export time.
+
+`build-base` had NO `--cache-from`/`--cache-to`, so every `base.Dockerfile`
+edit rebuilt from scratch and every layer got a fresh digest — that is why
+pinning a tag twice cost the robot two ~3 GB re-pulls of a torch layer whose
+content never changed. Fixed; the saving starts from the next base change.
