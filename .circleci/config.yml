@@ -142,6 +142,8 @@ jobs:
                 --platform << parameters.platform >> \
                 --build-arg DMA_COMMON_TAG=${DMA_COMMON_TAG} \
                 -t "${CONTENT_TAG}" -t "${ALIAS}" \
+                --cache-from "type=registry,ref=${REPO}:bkcache-${ARCH}" \
+                --cache-to "type=registry,ref=${REPO}:bkcache-${ARCH},mode=max,image-manifest=true,oci-mediatypes=true" \
                 --push \
                 .
             fi

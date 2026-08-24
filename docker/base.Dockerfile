@@ -5,7 +5,7 @@
 # Mirrors OKVIS2-X's docker/base.Dockerfile mechanism: CI's build-base job
 # content-keys this file (sha256 of its full text + the dma-common and cuda
 # registry digests + build args) and only rebuilds when the key changes.
-# cache-bust: 2026-08-24 — bump this date to force build-base to REBUILD the
+# cache-bust: 2026-08-24b — bump this date to force build-base to REBUILD the
 # base rather than re-point a cached one.
 # ============================================================================
 ARG BASE_IMAGE=nvidia/cuda:13.0.0-devel-ubuntu24.04
@@ -115,5 +115,30 @@ import timm
 timm.create_model("edgenext_small", pretrained=True, features_only=True)
 print("timm cache primed")
 EOF
+
+# --- TensorRT + ONNX ------------------------------------------------------
+# Deliberately LAST: this is by far the largest layer in the image
+# (tensorrt_cu13_libs is a 2.58 GB wheel), so keeping it at the end means a
+# change anywhere above it does not have to re-push or re-pull it once
+# build-base has a layer cache to reuse (see .circleci/config.yml).
+#
+# The engine is built and loaded IN THE IMAGE, never installed on the robot —
+# phantom13 has no TensorRT and no trtexec, and host packages are out of
+# bounds. The pip wheels do not ship the trtexec binary either, which is fine:
+# upstream's scripts/build_plugin_trt.py drives the TensorRT PYTHON API
+# (trt.Builder), so a binary is not needed.
+#
+# tensorrt-cu13 matches the cu130 torch above. The bindings are ABI-specific
+# (cp312, the ubuntu 24.04 interpreter); the libs wheel is py3-none. Both are
+# pulled from NVIDIA's index — PyPI carries only redirect stubs for them.
+# Versions are PINNED: an engine is tied to the TensorRT that built it, so a
+# silent minor bump would invalidate every engine staged on the robot.
+ARG TENSORRT_VERSION=11.2.1.2
+RUN pip install --no-cache-dir --extra-index-url https://pypi.nvidia.com \
+        tensorrt-cu13-bindings==${TENSORRT_VERSION} \
+        tensorrt-cu13-libs==${TENSORRT_VERSION} \
+        tensorrt-cu13==${TENSORRT_VERSION} \
+        onnx \
+    && python3 -c "import tensorrt, onnx; print('tensorrt', tensorrt.__version__, '| onnx', onnx.__version__)"
 
 ENV OPENCV_IO_ENABLE_OPENEXR=1
