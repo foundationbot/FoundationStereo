@@ -123,30 +123,12 @@ LEGEND_H = 34
 
 
 def _ramp(t: np.ndarray) -> np.ndarray:
-    """Interpolate the ramp at t in [0,1]. Returns (..., 3) float32 RGB.
-
-    This is the DEFINITION of the ramp and stays exact — `_RAMP_LUT` below is
-    built from it, so the two can never disagree about the ramp's shape.
-    """
+    """Interpolate the ramp at t in [0,1]. Returns (..., 3) float32 RGB."""
     idx = np.clip(t, 0.0, 1.0) * (len(_RAMP_NEAR_TO_FAR) - 1)
     i0 = np.floor(idx).astype(np.int32)
     i1 = np.minimum(i0 + 1, len(_RAMP_NEAR_TO_FAR) - 1)
     f = (idx - i0)[..., None]
     return _RAMP_NEAR_TO_FAR[i0] * (1.0 - f) + _RAMP_NEAR_TO_FAR[i1] * f
-
-
-#: Number of LUT entries. 1024 keeps the quantisation error at <= 1 LSB per
-#: channel against the exact `_ramp` (256 reaches 2 LSB on ~8% of pixels, for
-#: no speed gain — the cost is the gather, not the table size).
-_RAMP_LUT_N = 1024
-
-#: `_ramp` evaluated once at import. Colourising a 512x320 frame used to run
-#: np.interp over 163 840 pixels x 3 channels EVERY frame: 16.7 ms measured on
-#: Thor, which was 17 ms of a ~30 ms non-inference loop budget and the single
-#: largest CPU cost in the live node. A gather off this table is 2.4 ms.
-_RAMP_LUT = np.clip(
-    _ramp(np.linspace(0.0, 1.0, _RAMP_LUT_N)) + 0.5, 0, 255
-).astype(np.uint8)
 
 
 def depth_span_m(depth_mm: np.ndarray, lo_pct: float = 2.0,
@@ -180,12 +162,8 @@ def colourise_depth(depth_mm: np.ndarray,
     lo, hi = span
     d = depth_mm.astype(np.float32) / 1000.0
     t = np.clip((d - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
-    # Gather off the precomputed ramp rather than interpolating per pixel.
-    # np.rint (not truncation) so the quantisation error is symmetric and
-    # stays within 1 LSB of the exact `_ramp` — see _RAMP_LUT.
-    idx = np.rint(t * (_RAMP_LUT_N - 1)).astype(np.int32)
-    img[:] = _RAMP_LUT[idx]
-    img[~valid] = INVALID_RGB
+    rgb = _ramp(t)
+    img[valid] = rgb[valid].astype(np.uint8)
     return img
 
 

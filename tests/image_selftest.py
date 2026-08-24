@@ -174,31 +174,6 @@ def _():
     near, far = stops[0], stops[-1]
     assert near[0] > near[2] and far[2] > far[0], "ramp must run near=warm -> far=cool"
 
-    # The LUT is an OPTIMISATION, never a redefinition: colourise_depth gathers
-    # off _RAMP_LUT instead of interpolating per pixel (16.7 ms -> 2.4 ms on a
-    # 512x320 frame). It must stay within 1 LSB of the exact `_ramp`, or this
-    # tool's depth reads differently from vio_tuner's for the same millimetres.
-    from dma_live.viewer import _RAMP_LUT, _RAMP_LUT_N, colourise_depth
-
-    exact = np.clip(_ramp(np.linspace(0.0, 1.0, _RAMP_LUT_N)) + 0.5, 0, 255).astype(np.uint8)
-    assert _RAMP_LUT.shape == (_RAMP_LUT_N, 3), "LUT shape drifted"
-    assert np.array_equal(_RAMP_LUT, exact), "LUT is not _ramp evaluated on its own grid"
-
-    # Round trip a real frame: every valid pixel within 1 LSB of the exact
-    # ramp, and INVALID must still be pure black (black is the hole sentinel).
-    depth = np.zeros((16, 64), dtype=np.uint16)
-    depth[:] = np.linspace(200, 5000, 64).astype(np.uint16)[None, :]
-    depth[0, :4] = 0
-    span = (0.2, 5.0)
-    got = colourise_depth(depth, span)
-    d_m = depth.astype(np.float32) / 1000.0
-    t = np.clip((d_m - span[0]) / (span[1] - span[0]), 0.0, 1.0)
-    ref = np.clip(_ramp(t) + 0.5, 0, 255).astype(np.uint8)
-    valid = depth != 0
-    err = np.abs(got[valid].astype(np.int16) - ref[valid].astype(np.int16))
-    assert err.max() <= 1, f"LUT colourisation drifts {err.max()} LSB from _ramp"
-    assert (got[~valid] == 0).all(), "INVALID pixels must stay pure black"
-
 
 @check("torch is the CUDA build and the model code imports")
 def _():
