@@ -91,6 +91,17 @@ spec:
         # disparity is a 7.9 cm minimum depth — well outside the lens housing,
         # unlike the 416 px / 3.6 cm the FoundationStereo branch inherited.
         - --max-disp=192
+        # --- TensorRT (optional, OFF by default) ---------------------------
+        # Uncomment to run the compiled engine instead of PyTorch: 57.7 ms vs
+        # 96.1 ms, 9.2 -> 14.0 Hz measured on phantom13. The engine is NOT in
+        # the image (it is device- and TensorRT-version-specific); it is built
+        # on the robot and lives under /data/foundationstereo, mounted here as
+        # /output. See deployment/README.md for how to build one.
+        #
+        # It BAKES IN checkpoint + resolution + valid_iters + max_disp, so the
+        # engine below only matches 23-36-37 @ 320x512, iters=11, max_disp=192.
+        # The node checks the sidecar .yaml and REFUSES to start on a mismatch.
+        # - --trt-engine=/output/trt/ffs_23-36-37_320x512_it11_md192.engine
         - --z-far=10.0
         # Both rectified eyes beside the depth pane: the only cheap way to see
         # WHY a region came out invalid (texture-less wall vs occlusion), and

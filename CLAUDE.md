@@ -378,7 +378,7 @@ Single-frame edge p99 rose 26 → 32 → 40 mm across 8 → 16 → 32, so more
 iterations do sharpen, modestly. Those numbers predate the temporal-median
 method and are noisier than the table above — do not mix the two.
 
-## 8. TensorRT: in the image, not yet used
+## 8. TensorRT: WORKING, 1.5x end-to-end (2026-08-24)
 
 `docker/base.Dockerfile` now installs `tensorrt-cu13` (pinned 11.2.1.2) and
 `onnx` from NVIDIA's index — PyPI carries only redirect stubs. The runtime is
@@ -386,9 +386,41 @@ in the IMAGE because phantom13 has no TensorRT, no `trtexec` and no python
 tensorrt, and host packages are out of bounds. The pip wheels omit `trtexec`,
 which is fine: upstream's `scripts/build_plugin_trt.py` drives the Python API.
 
-**Nothing has been exported or built yet.** The bundled ONNX in the weights zip
-is 320×736 and 576×960 only — neither is our 512×320 — so it needs its own
-export, and H/W and iters BAKE IN at export time.
+**Exported, built, validated and RUN LIVE on 2026-08-24.** Artifacts on the
+robot under `/data/foundationstereo/trt/` (mounted `/output` in the pod):
+`ffs_23-36-37_320x512_it11_md192.{onnx,engine,yaml}` — 76 MB ONNX, 69 MB
+engine, built in 343 s.
+
+| | PyTorch fp16 | TensorRT |
+|---|---|---|
+| inference | 96.1 ms | **57.7 ms** |
+| end-to-end | 9.22 Hz | **13.99 Hz** (camera rate is 15) |
+| GPU memory | 764 MiB | 1226 MiB |
+
+Accuracy vs the PyTorch path on a real pair: **99.6% of pixels within 0.5 px**
+of disparity, correlation 0.999946, median depth difference **0 mm** (p99
+2 mm, max 56 mm, at the far edge where fp16 rounding bites). `valid_frac`
+95.73% vs 95.74%.
+
+`run_live_dma.py` gained `--trt-engine` and a `TrtStereo` runner;
+`/stats.json` reports `backend`. The engine path is OFF by default in the
+manifest — an engine is device- and TensorRT-version-specific and is not in
+the image.
+
+**An engine is a compiled artifact, not a checkpoint.** Weights, resolution,
+`valid_iters`, `max_disp`, GPU arch and TRT version are all baked in; the GRU
+loop is UNROLLED (17 187 layers for 11 iterations). So `--ckpt-dir` and
+`--valid-iters` stop being live knobs whenever `--trt-engine` is set — the
+afternoon's habit of swapping checkpoints costs a ~6 min rebuild each. Three
+checkpoints × three iteration counts would be nine engines and ~620 MB.
+`TrtStereo` reads the sidecar `.yaml` and REFUSES to start on a mismatch
+rather than silently serving the wrong config.
+
+Build traps are documented in `deployment/README.md` — the short version:
+export FP32 and build WEAKLY TYPED, never convert the ONNX to fp16 (TRT 11 is
+strongly typed and `PositionalEncodingFourier` generates a float32 tensor
+inside the graph that no converter can reach), and `torch.onnx.export` needs
+`dynamo=False` on torch >= 2.9.
 
 `build-base` had NO `--cache-from`/`--cache-to`, so every `base.Dockerfile`
 edit rebuilt from scratch and every layer got a fresh digest — that is why

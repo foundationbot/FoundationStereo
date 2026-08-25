@@ -75,6 +75,12 @@ def parse_args():
                         "mk13 rig is ~15.15 px*m, so 192 px => 7.9 cm minimum depth")
     p.add_argument("--optimize-build-volume", default="pytorch1", choices=["pytorch1", "triton"],
                    help="cost-volume build kernel; 'triton' needs a working triton install")
+    p.add_argument("--trt-engine", default=None,
+                   help="path to a compiled TensorRT engine. When set the engine runs "
+                        "INSTEAD of the PyTorch module and --ckpt-dir is never loaded. The "
+                        "engine bakes in checkpoint, resolution, valid_iters and max_disp, so "
+                        "those flags cannot change its behaviour — the sidecar .yaml is checked "
+                        "against them and a mismatch is fatal")
     p.add_argument("--queue", default=DEFAULT_QUEUE,
                    help="output shm queue name (change it if OKVIS ui_publish_depth owns /depth_image)")
     p.add_argument("--port", type=int, default=9310,
@@ -94,6 +100,93 @@ def parse_args():
                    help="also stream the rectified right eye; with --show-left "
                         "that is the three-pane view (left | right | depth)")
     return p.parse_args()
+
+
+class TrtStereo:
+    """Run a compiled TensorRT engine in place of the PyTorch module.
+
+    An engine is a COMPILED artifact, not a checkpoint: weights, resolution,
+    valid_iters and max_disp are baked in at export, and it is tied to the GPU
+    architecture and the TensorRT version that built it. One engine serves
+    exactly one configuration — changing checkpoint or iterations means
+    exporting and building again (~6 min, ~69 MB each).
+
+    It also expects IMAGENET-NORMALISED input. scripts/make_single_onnx.py
+    patches core.foundation_stereo.normalize_image to the identity before
+    tracing, so the normalisation the PyTorch path does inside forward() has to
+    happen HERE instead. Feeding raw 0-255 yields plausible-looking, entirely
+    wrong depth — which is why the sidecar check below is fatal, not a warning.
+
+    Measured on phantom13 (23-36-37, 320x512, iters=11, max_disp=192):
+    57.1 ms vs PyTorch fp16's 96.8 ms (1.69x), 99.6% of pixels within 0.5 px
+    of the PyTorch disparity, median depth difference 0 mm.
+    """
+
+    IMAGENET_MEAN = (0.485, 0.456, 0.406)
+    IMAGENET_STD = (0.229, 0.224, 0.225)
+
+    def __init__(self, torch, engine_path: str, net_h: int, net_w: int,
+                 valid_iters: int, max_disp: int):
+        import tensorrt as trt
+        import yaml
+
+        self.t = torch
+        side = os.path.splitext(engine_path)[0] + ".yaml"
+        cfg = {}
+        if os.path.exists(side):
+            cfg = yaml.safe_load(open(side)) or {}
+            for key, want in (("valid_iters", valid_iters), ("max_disp", max_disp)):
+                if key in cfg and int(cfg[key]) != int(want):
+                    raise SystemExit(
+                        f"engine {engine_path} was built with {key}={cfg[key]} but "
+                        f"--{key.replace('_', '-')}={want} was requested. The engine bakes "
+                        f"this in: pass the matching flag, or build an engine for {want}.")
+            size = cfg.get("image_size")
+            if size and tuple(size) != (net_h, net_w):
+                raise SystemExit(
+                    f"engine is {tuple(size)} but this node rectifies to ({net_h}, {net_w})")
+        else:
+            logging.warning("no sidecar %s — cannot verify the engine matches this config", side)
+        self.cfg = cfg
+
+        logger = trt.Logger(trt.Logger.WARNING)
+        trt.init_libnvinfer_plugins(logger, "")
+        with open(engine_path, "rb") as f:
+            self.engine = trt.Runtime(logger).deserialize_cuda_engine(f.read())
+        if self.engine is None:
+            raise SystemExit(
+                f"could not deserialize {engine_path}. Engines are specific to the GPU and "
+                f"the TensorRT version that built them — rebuild it on this robot.")
+        self.ctx = self.engine.create_execution_context()
+
+        names = [self.engine.get_tensor_name(i) for i in range(self.engine.num_io_tensors)]
+        self.buf = {}
+        for n in names:
+            self.buf[n] = torch.zeros(tuple(self.engine.get_tensor_shape(n)),
+                                      dtype=torch.float32, device="cuda")
+            self.ctx.set_tensor_address(n, self.buf[n].data_ptr())
+        for n in ("left_image", "right_image", "disparity"):
+            if n not in self.buf:
+                raise SystemExit(f"engine has no tensor {n!r}; it exposes {names}")
+        want_in, want_out = (1, 3, net_h, net_w), (1, 1, net_h, net_w)
+        for n in ("left_image", "right_image"):
+            if tuple(self.buf[n].shape) != want_in:
+                raise SystemExit(f"engine {n} is {tuple(self.buf[n].shape)}, expected {want_in}")
+        if tuple(self.buf["disparity"].shape) != want_out:
+            raise SystemExit(
+                f"engine disparity is {tuple(self.buf['disparity'].shape)}, expected {want_out}")
+
+        self.mean = torch.tensor(self.IMAGENET_MEAN, device="cuda").view(1, 3, 1, 1)
+        self.std = torch.tensor(self.IMAGENET_STD, device="cuda").view(1, 3, 1, 1)
+        self.stream = torch.cuda.Stream()
+
+    def __call__(self, lt, rt):
+        """(1,3,H,W) raw 0-255 RGB on the GPU -> (1,1,H,W) disparity on the GPU."""
+        self.buf["left_image"].copy_((lt / 255.0 - self.mean) / self.std)
+        self.buf["right_image"].copy_((rt / 255.0 - self.mean) / self.std)
+        self.ctx.execute_async_v3(self.stream.cuda_stream)
+        self.stream.synchronize()
+        return self.buf["disparity"]
 
 
 def load_model(ckpt_path: str, valid_iters: int, max_disp: int):
@@ -245,9 +338,27 @@ def main():
     gpu_post = GpuDepthPost(torch, _viewer_mod, net_h, net_w, rect.fx,
                             rect.baseline_m, args.z_near, args.z_far)
 
-    model = load_model(args.ckpt_dir, args.valid_iters, args.max_disp)
-    logging.info("model ready (valid_iters=%d max_disp=%d build_volume=%s)",
-                 args.valid_iters, args.max_disp, args.optimize_build_volume)
+    if args.trt_engine:
+        runner = TrtStereo(torch, args.trt_engine, net_h, net_w,
+                           args.valid_iters, args.max_disp)
+        backend = "tensorrt"
+
+        def infer(lt, rt):
+            return runner(lt, rt)
+
+        logging.info("TensorRT engine ready: %s (valid_iters=%d max_disp=%d, both BAKED IN)",
+                     args.trt_engine, args.valid_iters, args.max_disp)
+    else:
+        model = load_model(args.ckpt_dir, args.valid_iters, args.max_disp)
+        backend = "pytorch"
+
+        def infer(lt, rt):
+            with torch.amp.autocast("cuda", enabled=True, dtype=AMP_DTYPE):
+                return model.forward(lt, rt, iters=args.valid_iters, test_mode=True,
+                                     optimize_build_volume=args.optimize_build_volume)
+
+        logging.info("model ready (valid_iters=%d max_disp=%d build_volume=%s)",
+                     args.valid_iters, args.max_disp, args.optimize_build_volume)
 
     store = None
     if args.port:
@@ -280,7 +391,8 @@ def main():
             pair = source.next_pair(timeout_s=0.5)
             if pair is None:
                 if store is not None:
-                    store.stats = _stats(source, publisher, rate_hz, n_frames, waiting=True)
+                    store.stats = _stats(source, publisher, rate_hz, n_frames,
+                                         waiting=True, backend=backend)
                 continue
             if min_interval and (time.monotonic() - t_last) < min_interval:
                 continue
@@ -289,12 +401,12 @@ def main():
             left_r, right_r = rect.rectify(pair.left_rgb, pair.right_rgb)
 
             t0 = time.monotonic()
-            with torch.amp.autocast("cuda", enabled=True, dtype=AMP_DTYPE):
-                # Raw 0-255 RGB NCHW — normalization happens inside the model.
-                lt = torch.as_tensor(left_r).cuda().float()[None].permute(0, 3, 1, 2)
-                rt = torch.as_tensor(right_r).cuda().float()[None].permute(0, 3, 1, 2)
-                disp = model.forward(lt, rt, iters=args.valid_iters, test_mode=True,
-                                     optimize_build_volume=args.optimize_build_volume)
+            # Raw 0-255 RGB NCHW. The PyTorch path normalises inside forward();
+            # the TensorRT path does it in TrtStereo, because the ONNX export
+            # stripped normalize_image out of the graph.
+            lt = torch.as_tensor(left_r).cuda().float()[None].permute(0, 3, 1, 2)
+            rt = torch.as_tensor(right_r).cuda().float()[None].permute(0, 3, 1, 2)
+            disp = infer(lt, rt)
             # Sync explicitly: the old code got this for free from .cpu(), and
             # infer_ms has to keep meaning the same thing across that change.
             torch.cuda.synchronize()
@@ -322,7 +434,8 @@ def main():
                     depth_rgb=depth_rgb, span=span))
                 store.stats = _stats(source, publisher, rate_hz, n_frames,
                                      infer_ms=infer_ms, sync_ms=pair.sync_delta_ms,
-                                     depth=_depth_stats(depth_mm, rect))
+                                     depth=_depth_stats(depth_mm, rect),
+                                     backend=backend)
 
             if n_frames % 100 == 1:
                 logging.info(
@@ -362,8 +475,9 @@ def _depth_stats(depth_mm, rect):
 
 
 def _stats(source, publisher, rate_hz, n_frames, waiting=False, infer_ms=None,
-           sync_ms=None, depth=None):
+           sync_ms=None, depth=None, backend="pytorch"):
     return {
+        "backend": backend,
         "frames_published": n_frames,
         "sequence": publisher.sequence,
         "rate_hz": round(rate_hz, 2),

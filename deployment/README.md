@@ -136,6 +136,60 @@ unlinks `/depth_image`, so a consumer that stays attached sees "no valid
 pixels" rather than a frozen last scene, and a re-attach finds nothing rather
 than stale depth.
 
+## TensorRT (optional): 1.5x end-to-end
+
+Measured on phantom13, 23-36-37 @ 320x512, iters=11, max_disp=192:
+
+| | PyTorch fp16 | TensorRT |
+|---|---|---|
+| inference | 96.1 ms | **57.7 ms** |
+| end-to-end | 9.22 Hz | **13.99 Hz** |
+| GPU memory | 764 MiB | 1226 MiB |
+
+Accuracy against the PyTorch path on a real pair: 99.6% of pixels within
+0.5 px of disparity, correlation 0.999946, median depth difference **0 mm**
+(p99 2 mm, max 56 mm).
+
+**An engine is a compiled artifact, not a checkpoint.** Baked in at build:
+the weights, the resolution, `valid_iters`, `max_disp`, the GPU architecture
+and the TensorRT version. One engine = one configuration; `--ckpt-dir` and
+`--valid-iters` stop being live knobs. Changing any of them means exporting
+and building again (~6 min, ~69 MB). Engines are NOT in the image and NOT in
+the repo — build them on the robot.
+
+```bash
+# 1. export ONNX at the EXACT config the node runs (H/W and iters bake in)
+python3 scripts/make_single_onnx.py \
+    --model_dir /fs-models/23-36-37/model_best_bp2_serialize.pth \
+    --save_path /output/trt --height 320 --width 512 \
+    --valid_iters 11 --max_disp 192 \
+    --onnx_name ffs_23-36-37_320x512_it11_md192
+
+# 2. build the engine (TensorRT Python API; the pip wheels ship no trtexec)
+#    Build WEAKLY TYPED — see the trap below.
+# 3. point the node at it
+#    --trt-engine=/output/trt/ffs_23-36-37_320x512_it11_md192.engine
+```
+
+**Traps, all of which cost time on 2026-08-24:**
+
+- **Do NOT convert the ONNX to fp16 first.** TensorRT 11 networks are
+  STRONGLY TYPED and `BuilderFlag.FP16` no longer exists, so a converted graph
+  must be perfectly type-consistent — and it cannot be:
+  `PositionalEncodingFourier` builds its embedding INSIDE the graph from
+  `Range`/`sin`/`cos`, so it stays float32 and feeds a half-weighted Conv,
+  which TRT rejects. `onnxconverter-common` cannot fix this with or without an
+  `op_block_list`. Export FP32 and build with `create_network(0)` (weakly
+  typed) — TRT then picks precisions itself and reaches 57.7 ms.
+- **`torch.onnx.export` needs `dynamo=False`** on torch >= 2.9: the dynamo
+  exporter has no ONNX function for `aten.adaptive_max_pool2d`, which
+  `ChannelAttentionEnhancement` uses. Already set in `make_single_onnx.py`.
+- **The engine expects IMAGENET-NORMALISED input.** The export patches
+  `normalize_image` to the identity, so `TrtStereo` in `run_live_dma.py`
+  normalises before the engine. Feeding raw 0-255 gives plausible-looking,
+  wrong depth.
+- `EXPLICIT_BATCH` and `platform_has_fast_fp16` were both removed in TRT 11.
+
 ## Knobs
 
 | flag | default | meaning |
@@ -146,6 +200,7 @@ than stale depth.
 | `--valid-iters` | 8 | GRU iterations; upstream profiles this family at 8 and 4 |
 | `--max-disp` | 192 | cost-volume disparity range. A **runtime** knob here (set on the loaded module) — no `cfg.yaml` edit. 192 px ⇒ 7.9 cm minimum depth on the mk13 rig |
 | `--optimize-build-volume` | `pytorch1` | cost-volume kernel. `triton` is implemented upstream but triton is not installed in the image and has no aarch64 wheel |
+| `--trt-engine` | unset | path to a compiled TensorRT engine. When set the engine runs INSTEAD of PyTorch and `--ckpt-dir` is never loaded; the sidecar `.yaml` is checked against `--valid-iters`/`--max-disp`/resolution and a mismatch is FATAL |
 | `--queue` | `/depth_image_fs` | output ring name — shared with the FoundationStereo branch's pod, so only one may run |
 | `--port` | 9310 | MJPEG viewer (0 disables) |
 | `--z-near/--z-far` | 0.1 / 10.0 m | outside → invalid (0) |
