@@ -5,10 +5,17 @@
 # Mirrors OKVIS2-X's docker/base.Dockerfile mechanism: CI's build-base job
 # content-keys this file (sha256 of its full text + the dma-common and cuda
 # registry digests + build args) and only rebuilds when the key changes.
-# cache-bust: 2026-08-24b — bump this date to force build-base to REBUILD the
+# cache-bust: 2026-08-24c — bump this date to force build-base to REBUILD the
 # base rather than re-point a cached one.
 # ============================================================================
-ARG BASE_IMAGE=nvidia/cuda:13.0.0-devel-ubuntu24.04
+# RUNTIME, not devel. Measured 2026-08-24 inside the devel-based image:
+# /usr/local/cuda-13.0 was 4.95 GB on disk — nvcc, libcublas-dev (1.07 GB),
+# nsight-compute (514 MB), libcufft-dev, libnpp-dev — while torch's cu130
+# wheels ship their OWN 2.87 GB of CUDA libs under site-packages/nvidia/,
+# and those are the ones torch actually loads. Nothing in this image compiles
+# at runtime, so the toolkit was pure weight on a robot.
+# devel 3.84 GB -> runtime 1.73 GB compressed.
+ARG BASE_IMAGE=nvidia/cuda:13.0.0-runtime-ubuntu24.04
 
 # --- DMA.common pin: THE single source of truth --------------------------
 # Keep it UNSUFFIXED: CI appends -aarch64 on the thor build. A branch name is
@@ -138,7 +145,23 @@ RUN pip install --no-cache-dir --extra-index-url https://pypi.nvidia.com \
         tensorrt-cu13-bindings==${TENSORRT_VERSION} \
         tensorrt-cu13-libs==${TENSORRT_VERSION} \
         tensorrt-cu13==${TENSORRT_VERSION} \
-        onnx \
+        onnx onnxscript \
     && python3 -c "import tensorrt, onnx; print('tensorrt', tensorrt.__version__, '| onnx', onnx.__version__)"
+
+# --- Slim pass ---------------------------------------------------------------
+# triton arrives as a torch dependency and is 660 MB. Nothing here uses it:
+# the live node runs --optimize-build-volume pytorch1, core/submodule.py
+# guards `import triton` with try/except, and build_gwc_volume_triton raises
+# if selected. torch only reaches for it via torch.compile / inductor, which
+# this image never uses (the export scripts even set TORCH_COMPILE_DISABLE).
+# torch/include is C++ headers for extension builds, and the static .a
+# archives are link-time only — neither is reachable at runtime.
+RUN set -eu; \
+    pip uninstall -y triton 2>/dev/null || true; \
+    SITE="$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"; \
+    rm -rf "$SITE/torch/include" "$SITE/torch/test"; \
+    find "$SITE" -name '*.a' -delete; \
+    find "$SITE" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true; \
+    python3 -c "import torch, cv2, numpy; print('post-slim torch', torch.__version__, 'cuda', torch.version.cuda)"
 
 ENV OPENCV_IO_ENABLE_OPENEXR=1

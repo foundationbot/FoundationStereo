@@ -204,6 +204,13 @@ if __name__ == '__main__':
         input_names=['left_image', 'right_image'],
         output_names=['disparity'],
         do_constant_folding=True,
+        # torch >= 2.9 defaults to the DYNAMO exporter, which has no ONNX
+        # function for aten.adaptive_max_pool2d — and
+        # core/submodule.py ChannelAttentionEnhancement uses
+        # nn.AdaptiveMaxPool2d(1), so the export dies at step 3/3. Upstream
+        # wrote this for torch 2.6, where the TorchScript exporter was the
+        # default. Pin it explicitly rather than depending on the default.
+        dynamo=False,
     )
 
     cfg = OmegaConf.to_container(model.args)
