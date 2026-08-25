@@ -175,17 +175,51 @@ two branches:
 2. ~~Verify the serialized load resolves.~~ DONE — it did NOT, and the fix is
    `foundation_stereo_ori/` (§3). All three documented checkpoints now load
    and run on the robot GPU.
-3. **Push the branch, run CI, approve `hold-publish`, pin the tag** in both
-   manifests, then **selftest the tag ON the node** — a green build is not
+3. **Slim the base image — 9.59 GB, and CUDA is in it TWICE.** Measured
+   2026-08-24 inside `thor-07db2c2a`:
+
+   | region | on disk | what |
+   |---|---|---|
+   | `/usr/local/cuda-13.0` | **4.95 GB** | the **devel** toolkit from the base image: `nvcc`, `libcublas-dev` 1.07 GB, `libcublas` 673 MB, **`nsight-compute` 514 MB**, `libcufft-dev`, `libcusolver`, `libnpp-dev`, `cuda-compat` |
+   | `site-packages/nvidia/*` | **2.87 GB** | CUDA libs torch ships ITSELF as pip wheels (`cu13` 1.74 GB, `cudnn` 574 MB, `cusparselt` 262 MB, `nccl` 228 MB) — these are what torch actually loads |
+   | `site-packages/triton` | **660 MB** | a torch dependency we never use: the node runs `--optimize-build-volume pytorch1`, and `core/submodule.py` already guards the import |
+   | `site-packages/torch` | 921 MB | |
+   | `tensorrt-cu13-libs` | 2.61 GB | added 2026-08-24, still unused (§8) |
+
+   Nothing compiles at runtime, so `nvcc` and `nsight-compute` are pure weight
+   on a robot. Candidate changes, best first:
+
+   | change | saving | risk |
+   |---|---|---|
+   | `13.0.0-devel` → `13.0.0-base` (0.13 GB vs 3.84 GB compressed) | **−3.7 GB** | must verify torch's bundled `nvidia/*` libs are self-sufficient without the system toolkit |
+   | safer first step: `devel` → `runtime` (1.73 GB) | −2.1 GB | low |
+   | `pip uninstall triton` | −0.66 GB | low |
+   | strip `torch/include` (63 MB) + static `*.a` (45 MB) | −0.1 GB | none |
+   | TensorRT **lean** runtime in the deploy image, full builder only where engines are built | up to −2 GB | medium — needs the engine built in a separate step |
+
+   Realistic target **9.59 → ~5.2 GB**; ~3.5 GB if the lean TensorRT split
+   works. **Recommended first commit: `runtime` + drop triton (≈ −2.8 GB, low
+   risk)**, and only try `base` once torch is confirmed to run without the
+   system CUDA toolkit.
+
+   **Cost:** any `base.Dockerfile` edit changes the content key, so the base
+   rebuilds and EVERY layer gets a new digest — one more full-size pull before
+   the smaller one. Budget ~25 min on the WiFi link as measured 2026-08-24
+   (the 0.93 MB/s figure was pessimistic by ~4x for a real multi-layer pull).
+   It pays back on the second pull.
+
+4. ~~Push the branch, run CI, approve `hold-publish`, pin the tag~~ DONE
+   2026-08-24 — `thor-530ad3da4…` is pinned, pulled, selftested and RUNNING
+   (§1). For future tags the rule stands: **selftest the tag ON the node** — a green build is not
    proof (the FoundationStereo branch learned this the hard way). This is the
    only thing standing between here and a live pod.
-4. **Confirm the benchmark end-to-end in the live node.** The 82.5 ms above is
+5. **Confirm the benchmark end-to-end in the live node.** The 82.5 ms above is
    model-forward on synthetic input with the GPU to itself. The live node adds
    decode + rectify + publish + JPEG and shares nothing; the FoundationStereo
    branch measured that overhead at a constant ~30 ms. Sample `/stats.json`
    ~15× and take the MEDIAN, and repeat across pod restarts — `infer_ms` is
    precise within a lifetime and only ±22 ms across them.
-5. **Check quality, not just rate — this is the real open question.** Nothing
+6. **Check quality, not just rate — this is the real open question.** Nothing
    here has looked at a single real depth image; the benchmark ran on random
    noise, which exercises shapes and kernels but says NOTHING about accuracy.
    `valid_frac` counts non-zero pixels and can stay flat while disparities
@@ -194,7 +228,7 @@ two branches:
    close-range (0.10–1.75 m) sweep scene tested neither. Note `--max-disp 192`
    raises the minimum sensable depth to 7.9 cm from 3.6 cm; that is still
    inside the robot's useful range but it is a real change.
-6. **Then, if more speed is wanted:** upstream ships `cpp/` (TensorRT C++) and
+7. **Then, if more speed is wanted:** upstream ships `cpp/` (TensorRT C++) and
    `scripts/make_*_onnx.py`. The bundled ONNX exports are 320×736 / 576×960,
    so a 512×320 export is needed — and per the FoundationStereo branch's
    notes, H/W and iters are BAKED at export time.
