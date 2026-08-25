@@ -59,22 +59,21 @@ First frame is **7.7 s** (compile/warmup), noticeably worse than the
 FoundationStereo branch's ~2.9 s. `readinessProbe.initialDelaySeconds` is 30,
 so there is headroom, but do not shorten it.
 
-## 1. State
+## 1. State (end of 2026-08-24)
 
 | what | value |
 |---|---|
-| base | branched from `fast/master` @ `a290ba0` (NVlabs/Fast-FoundationStereo), full upstream history preserved. **The `fast` remote was removed after the import** — re-add it to sync: `git remote add fast https://github.com/NVlabs/Fast-FoundationStereo.git` |
-| weights | **STAGED AND VERIFIED 2026-08-24.** Three runs in `/etc/phantomos/foundationstereo-models/` on phantom13, md5-matched against the workstation: `23-36-37` `cbc5568e2e69033369c2bc20a588570e` (71 098 210 B), `20-26-39` `36857c43b8efaf55beb0b145cb6bb3a9`, `20-30-48` `95a5ff372d600f8e8f36e8b733bb1a10`. Each has `model_best_bp2_serialize.pth` + `cfg.yaml`. Workstation copies live in the FoundationStereo checkout's gitignored `pretrained_models/fast-fs/`, extracted from `drive-download-20260824T191053Z-1-001.zip`. **62–71 MB each, against 3.30 GB for `23-51-11`** |
-| 4th checkpoint | the zip also carries **`15-44-51`** (not in upstream's readme table) and a tree of pre-exported ONNX at **320×736 and 576×960, iters 4 and 8** — neither resolution matches our 512×320, so TensorRT here needs its own export. `15-44-51` is NOT staged: see §3 |
-| CI | superseded — see the row below. Historic: **GREEN on `07db2c2`, 2026-08-24** — base-thor, base-amd64, build-*, hold-publish (approved), publish-thor, publish-amd64, merge-branch all success. Both manifests pin `foundationbot/foundationstereo:thor-07db2c2a2d51c9f3d132be97881ca21091413d12` |
-| selftest | **PASSED ON phantom13** for `thor-07db2c2`, 2026-08-24 — all seven checks, including `serialized-load path resolves`, the gate guarding the `foundation_stereo_ori` shim (§3) |
-| **pinned tag** | **`thor-530ad3da45ea45759b8d16e789d17dacfabb9473`** — CI green on all eight contexts, PULLED and SELFTESTED on phantom13 (all eight checks, the GPU-vs-CPU one running rather than skipping). Carries the LUT (§6), the GPU post-processing (§6) and TensorRT+ONNX in the base (§7) |
-| **running config** | `23-36-37`, **`--valid-iters=11`**, `--max-disp=192` → **9.22 Hz, infer 96.1 ms, overhead 12.4 ms**, `valid_frac` 0.9642. Deployed from the image with NO code overrides. A durable copy of the manifests lives on the robot at `~/terrain_aware/deployment_manifests/` (survives reboots, unlike `/tmp/fs-stream`) — keep it in step with `deployment/` here |
-| rate ladder | measured 2026-08-24, 15-sample medians, same rig: `23-36-37` @10 **9.51 Hz** / @11 **9.22** / @12 **8.97**; `20-26-39` @12 **10.00**; `20-30-48` @14 **10.69**. The CHECKPOINT dominates the iteration count — the smallest model at 14 iterations still beats the largest at 10 |
-| robot | **LIVE on phantom13 since 2026-08-24 14:09 PDT.** Pod `foundationstereo`, `1/1 Running`, publishing `/dev/shm/depth_image_fs` (1 311 424 B, head confirmed advancing). Median of 15 `/stats.json` samples: **8.58 Hz, infer 86.6 ms**, `valid_frac` 0.949, `med_m` 1.492 m, **0 sync rejects, 0 decode fails**. GPU 764 MiB at ~90%. First frame 7.6 s |
-| vs FoundationStereo | same rig, same 512×320: **2.03 → 8.58 Hz (4.2×)**, **462 → 86.6 ms (5.3×)**, 2622 → 764 MiB, 374.5 M → 17.65 M params. `valid_frac` 0.951 → 0.949 and `med_m` 1.502 → 1.492 m — but the two ran hours apart, so that is SUGGESTIVE, not a controlled comparison (§4.5) |
-| loop overhead | **30 ms → 12.3 ms**, measured per stage and then halved twice (§6). It was 6% of the frame on the FoundationStereo branch and 26% here, which is why it was worth attacking at all |
-| manifest | `--valid-iters=8`, `--max-disp=192`, port **9310**, queue **`/depth_image_fs`** — the SAME port and ring as the FoundationStereo pod, so only one of the two may run at a time (deliberate, per the 2026-08-24 decision) |
+| branch head | **`2d5b0b9` — PUSHED.** CI: `base-*` and `build-*` GREEN, **`hold-publish` is PENDING — it needs manual approval before `publish-thor` runs, so NO IMAGE EXISTS FOR THIS COMMIT YET.** Approve it in CircleCI, then pull `thor-2d5b0b993c38eb819d216b60b2f0b90bbf655b95` |
+| last PUBLISHED image | `thor-530ad3da45ea45759b8d16e789d17dacfabb9473` — pulled and selftested on the node. Has the LUT + GPU post-processing, TensorRT installed, but **NOT** the `--trt-engine` wiring (that is `2d5b0b9`) and not the slimmed base |
+| base | branched from `fast/master` @ `a290ba0` (NVlabs/Fast-FoundationStereo), upstream history preserved. **The `fast` remote was removed after the import** — re-add to sync: `git remote add fast https://github.com/NVlabs/Fast-FoundationStereo.git` |
+| robot | **NOTHING OF OURS IS RUNNING.** The depth pod was deleted at the end of the session; `/dev/shm/depth_image_fs` is correctly absent (clean tombstone + unlink). **`okvis2x` was deploying as of 18:0x PDT** — someone else has the node. It does not collide on port or ring (we use 9310 + `/depth_image_fs`, it uses `/depth_image` and declares no hostPorts) but it wants the same single Thor GPU. **Check who is on the robot before redeploying.** |
+| weights | **STAGED AND VERIFIED.** `/etc/phantomos/foundationstereo-models/{23-36-37,20-26-39,20-30-48}/model_best_bp2_serialize.pth` + `cfg.yaml`, md5-matched. 62–71 MB each (vs 3.30 GB for FoundationStereo's `23-51-11`). Workstation copies in the gitignored `pretrained_models/fast-fs/` |
+| 4th checkpoint | the zip also carries **`15-44-51`** (not in upstream's table) plus pre-exported ONNX at 320×736 / 576×960 — neither matches our 512×320. `15-44-51` is NOT staged and is unsupported: see §3 |
+| **TensorRT engine** | **BUILT, VALIDATED, RUN LIVE.** `/data/foundationstereo/trt/ffs_23-36-37_320x512_it11_md192.{onnx,engine,yaml}` on the robot (mounted `/output`). Survives reboots. 69 MB engine, built in 343 s. **Live: 13.99 Hz, infer 57.7 ms** vs PyTorch's 9.22 Hz / 96.1 ms — see §8 |
+| manifests | `deployment/foundationstereo.yaml`: `23-36-37`, `--valid-iters=11`, `--max-disp=192`, port 9310, queue `/depth_image_fs`, `--trt-engine` present but **COMMENTED OUT**. A durable copy lives on the robot at **`~/terrain_aware/deployment_manifests/`** (survives reboots, unlike `/tmp/fs-stream`) with a `MANIFESTS.md` — keep it in step with `deployment/` here |
+| rate ladder | 15-sample medians, same rig, PyTorch backend: `23-36-37` @10 **9.51 Hz** / @11 **9.22** / @12 **8.97**; `20-26-39` @12 **10.00**; `20-30-48` @14 **10.69**. **The CHECKPOINT dominates the iteration count** — the smallest model at 14 iterations still beats the largest at 10. TensorRT (`23-36-37` @11): **13.99 Hz** |
+| vs FoundationStereo | same rig, same 512×320: **2.03 → 13.99 Hz (6.9×)** on the TensorRT path, 462 → 57.7 ms, 2622 → 1226 MiB, 374.5 M → 17.65 M params. Coverage is comparable (`valid_frac` ~0.95–0.96 both) but the two models have **never been compared on one static scene** — see §4 |
+| loop overhead | **30 ms → ~12–14 ms**, measured per stage then halved twice (§6) |
 
 ## 2. What actually differs from `feat/dma-live-depth`
 
@@ -158,6 +157,27 @@ two branches:
   5.75 GB pull is ~103 min on WiFi and ~4 min wired. Check
   `ip route get 1.1.1.1` before planning any pull. The robot also changes LAN
   subnet between the two SSIDs; the tailnet name is stable.
+- **An engine is NOT a checkpoint.** `--ckpt-dir` and `--valid-iters` stop
+  being live knobs the moment `--trt-engine` is set: weights, resolution,
+  iterations, `max_disp`, GPU arch and TRT version are all compiled in, and
+  the GRU loop is UNROLLED (17 187 layers for 11 iterations). `TrtStereo`
+  reads the sidecar `.yaml` and refuses to start on a mismatch rather than
+  silently serving a config nobody asked for.
+- **The engine expects IMAGENET-NORMALISED input; the PyTorch path does not.**
+  `make_single_onnx.py` patches `normalize_image` to the identity before
+  tracing, so `TrtStereo` normalises and `model.forward()` still does its own.
+  Feeding raw 0-255 to the engine gives plausible-looking, entirely wrong
+  depth — no crash, no warning.
+- **`kubectl run --rm -i` has a ~60 s attach timeout and `--rm` then DELETES
+  the pod** — mid-pull if that is what it was doing. Twice this killed a
+  multi-GB pull, and the second time it left a CORRUPTED containerd ingest
+  (a layer that downloads to full size but hashes wrong), which the kubelet
+  then retried ~21 times and could never recover. Create long-running pods
+  DETACHED (no `--rm`, no `-i`) and poll. To clear a poisoned ingest: delete
+  the pod, `rm -rf` the matching dir under
+  `/var/lib/k0s/containerd/io.containerd.content.v1.content/ingest/`, re-apply.
+- **Pod resource requests: the node runs ~83% of 14 CPU requested.** A 4-CPU
+  request may not schedule (`Insufficient cpu`). Ask for 1–2 for probe pods.
 - The root class is **`FastFoundationStereo`**, not `FoundationStereo` —
   `core/foundation_stereo.py` defines both, and the serialized models are the
   Fast one.
@@ -171,69 +191,46 @@ two branches:
   entrypoint** (`live|stream|demo|selftest`), so none is reachable from the
   image. They are the obvious next lever if eager PyTorch is not fast enough.
 
-## 4. Next actions, in order
+## 4. Next actions, in order (as of end of 2026-08-24)
 
-1. ~~Download the weights.~~ DONE 2026-08-24, staged and md5-verified (§1).
-2. ~~Verify the serialized load resolves.~~ DONE — it did NOT, and the fix is
-   `foundation_stereo_ori/` (§3). All three documented checkpoints now load
-   and run on the robot GPU.
-3. **Slim the base image — 9.59 GB, and CUDA is in it TWICE.** Measured
-   2026-08-24 inside `thor-07db2c2a`:
+**FIRST: approve `hold-publish` on `2d5b0b9` in CircleCI.** Nothing below that
+needs the new image can happen until an image exists for that commit.
 
-   | region | on disk | what |
-   |---|---|---|
-   | `/usr/local/cuda-13.0` | **4.95 GB** | the **devel** toolkit from the base image: `nvcc`, `libcublas-dev` 1.07 GB, `libcublas` 673 MB, **`nsight-compute` 514 MB**, `libcufft-dev`, `libcusolver`, `libnpp-dev`, `cuda-compat` |
-   | `site-packages/nvidia/*` | **2.87 GB** | CUDA libs torch ships ITSELF as pip wheels (`cu13` 1.74 GB, `cudnn` 574 MB, `cusparselt` 262 MB, `nccl` 228 MB) — these are what torch actually loads |
-   | `site-packages/triton` | **660 MB** | a torch dependency we never use: the node runs `--optimize-build-volume pytorch1`, and `core/submodule.py` already guards the import |
-   | `site-packages/torch` | 921 MB | |
-   | `tensorrt-cu13-libs` | 2.61 GB | added 2026-08-24, still unused (§8) |
-
-   Nothing compiles at runtime, so `nvcc` and `nsight-compute` are pure weight
-   on a robot. Candidate changes, best first:
-
-   | change | saving | risk |
-   |---|---|---|
-   | `13.0.0-devel` → `13.0.0-base` (0.13 GB vs 3.84 GB compressed) | **−3.7 GB** | must verify torch's bundled `nvidia/*` libs are self-sufficient without the system toolkit |
-   | safer first step: `devel` → `runtime` (1.73 GB) | −2.1 GB | low |
-   | `pip uninstall triton` | −0.66 GB | low |
-   | strip `torch/include` (63 MB) + static `*.a` (45 MB) | −0.1 GB | none |
-   | TensorRT **lean** runtime in the deploy image, full builder only where engines are built | up to −2 GB | medium — needs the engine built in a separate step |
-
-   Realistic target **9.59 → ~5.2 GB**; ~3.5 GB if the lean TensorRT split
-   works. **Recommended first commit: `runtime` + drop triton (≈ −2.8 GB, low
-   risk)**, and only try `base` once torch is confirmed to run without the
-   system CUDA toolkit.
-
-   **Cost:** any `base.Dockerfile` edit changes the content key, so the base
-   rebuilds and EVERY layer gets a new digest — one more full-size pull before
-   the smaller one. Budget ~25 min on the WiFi link as measured 2026-08-24
-   (the 0.93 MB/s figure was pessimistic by ~4x for a real multi-layer pull).
-   It pays back on the second pull.
-
-4. ~~Push the branch, run CI, approve `hold-publish`, pin the tag~~ DONE
-   2026-08-24 — `thor-530ad3da4…` is pinned, pulled, selftested and RUNNING
-   (§1). For future tags the rule stands: **selftest the tag ON the node** — a green build is not
-   proof (the FoundationStereo branch learned this the hard way). This is the
-   only thing standing between here and a live pod.
-5. **Confirm the benchmark end-to-end in the live node.** The 82.5 ms above is
-   model-forward on synthetic input with the GPU to itself. The live node adds
-   decode + rectify + publish + JPEG and shares nothing; the FoundationStereo
-   branch measured that overhead at a constant ~30 ms. Sample `/stats.json`
-   ~15× and take the MEDIAN, and repeat across pod restarts — `infer_ms` is
-   precise within a lifetime and only ±22 ms across them.
-6. **Check quality, not just rate — this is the real open question.** Nothing
-   here has looked at a single real depth image; the benchmark ran on random
-   noise, which exercises shapes and kernels but says NOTHING about accuracy.
-   `valid_frac` counts non-zero pixels and can stay flat while disparities
-   degrade, so compare `med_m`/`min_m`/`max_m` against the FoundationStereo
-   branch on the SAME scene, and use one with far and thin structure — the
-   close-range (0.10–1.75 m) sweep scene tested neither. Note `--max-disp 192`
-   raises the minimum sensable depth to 7.9 cm from 3.6 cm; that is still
-   inside the robot's useful range but it is a real change.
-7. **Then, if more speed is wanted:** upstream ships `cpp/` (TensorRT C++) and
-   `scripts/make_*_onnx.py`. The bundled ONNX exports are 320×736 / 576×960,
-   so a 512×320 export is needed — and per the FoundationStereo branch's
-   notes, H/W and iters are BAKED at export time.
+1. **Pull and deploy `thor-2d5b0b9…`, then selftest it ON THE NODE.**
+   The pull should be the smallest yet — the base is unchanged since
+   `f17c2c2`, so only the app layer is new. Budget ~25 min for a full pull on
+   the WiFi link, minutes for an app-layer-only one. Then:
+   ```bash
+   k0s kubectl apply -f ~/terrain_aware/deployment_manifests/foundationstereo.yaml
+   ```
+   That runs the **PyTorch** path (~9.2 Hz). Uncomment `--trt-engine` in the
+   manifest for the **14 Hz** path. Check `okvis2x` is not using the GPU first.
+2. **Compare Fast-FoundationStereo against the ORIGINAL FoundationStereo on
+   ONE STATIC SCENE.** Still never done, and it is the only open question about
+   quality. Everything today compared fast-vs-fast. The old image and manifest
+   are both staged (`~/terrain_aware/deployment_manifests/foundationstereo-ORIGINAL-model.yaml`),
+   so it is ~5 min: deploy one, capture a temporal median (15 frames — per-pixel
+   frame-to-frame noise is 6–20 mm and swamps single frames), deploy the other,
+   compare edge percentiles and look at the panes side by side with a SHARED
+   colour span.
+   **Do not compare captures taken across a camera move** — that invalidated
+   two comparisons today. Verify with a co-validity diff first.
+3. **Pipelining — the biggest remaining free win.** The loop is strictly
+   serial, so period = infer + overhead. Double-buffering so the CPU renders
+   frame N−1 while the GPU infers frame N makes it `max(infer, overhead)`:
+   on TensorRT that is `max(57.7, 13.8)` → **~17 Hz, i.e. camera-limited**,
+   and on PyTorch `max(96.1, 12.4)` → ~10.4 Hz. No quality cost.
+4. **More engines, if the config needs to change.** One engine = one
+   configuration (§8). Only `23-36-37 @ 320×512, iters=11, max_disp=192`
+   exists. Any other checkpoint or iteration count needs its own export +
+   build (~6 min, ~69 MB).
+5. **Finish slimming the base** — `runtime` → `base` (another −1.6 GB) and the
+   TensorRT lean-runtime split (up to −2 GB). `devel` → `runtime` is now PROVEN
+   (CI green on `f17c2c2`), so torch demonstrably runs without the system CUDA
+   toolkit — which is most of the evidence `base` needs too.
+6. **`--max-disp` below 192 is still untested on this branch.** On the
+   FoundationStereo model 416 → 192 cut 38% of inference. 192 px is a 7.9 cm
+   minimum depth; 128 → 11.8 cm. Would need a new engine on the TRT path.
 
 ## 5. Going faster from 8.58 Hz — the ordering has CHANGED
 
