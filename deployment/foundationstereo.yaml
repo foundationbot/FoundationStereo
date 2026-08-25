@@ -85,7 +85,7 @@ spec:
         - --port=9310
         # Upstream profiles this family at 8 and 4 iterations; 8 is their
         # reference setting for the accuracy numbers in the model card.
-        - --valid-iters=12
+        - --valid-iters=11
         # RUNTIME knob on this branch (set on the loaded module, no cfg.yaml
         # edit). fx*baseline on the mk13 rig is ~15.15 px*m, so 192 px of
         # disparity is a 7.9 cm minimum depth — well outside the lens housing,
